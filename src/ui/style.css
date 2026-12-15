@@ -1,0 +1,81 @@
+:root { color-scheme: dark; --gold: #e8c170; --gold2: #b8862e; --cream: #fff1d6; --ink: #120306; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #1a0508; color: var(--cream);
+  font-family: Didot, "Bodoni 72", "Bodoni MT", Georgia, serif; overscroll-behavior: none; }
+#gpu { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; touch-action: none; }
+#hud { position: fixed; inset: 0; pointer-events: none; }
+#fatal { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 2rem;
+  text-align: center; background: #1a0508f0; color: #ffd7c2; font-size: 1.05rem; line-height: 1.5; z-index: 100; }
+#fatal[hidden] { display: none; }
+
+/* plaques set into the ebony cartouches */
+#hud .plaque { position: absolute; transform: translate(-50%, -50%); text-align: center; line-height: 1.15;
+  text-shadow: 0 1px 2px #000, 0 0 12px #000c; }
+#hud .plaque .lvl { font-size: 11px; letter-spacing: 0.32em; text-transform: uppercase; color: var(--gold); font-style: italic; }
+#hud .plaque .name { font-size: clamp(15px, 4.6vmin, 24px); font-weight: 700; letter-spacing: 0.06em; color: var(--cream); margin-top: 2px; }
+#hud .plaque .score { font-size: clamp(17px, 5.2vmin, 28px); font-weight: 700; letter-spacing: 0.08em; color: var(--cream); font-variant-numeric: lining-nums; }
+#hud .plaque .score { transition: color 0.3s; }
+#hud .plaque .score.counting { color: #ffe3a3; text-shadow: 0 1px 2px #000, 0 0 10px #e8b85088; }
+#hud .plaque .score.flash { animation: scoreflash 0.9s ease-out; }
+@keyframes scoreflash { 0% { transform: scale(1); } 18% { transform: scale(1.16); color: #fff7e0;
+  text-shadow: 0 1px 2px #000, 0 0 14px #ffd27a, 0 0 28px #e8a43c; } 100% { transform: scale(1); } }
+#hud .plaque .bonus { position: absolute; left: 50%; bottom: 100%; transform: translate(-50%, -4px); white-space: nowrap;
+  font-size: clamp(12px, 3.4vmin, 17px); letter-spacing: 0.08em; color: var(--gold); opacity: 0; }
+#hud .plaque .bonus i { font-size: 0.85em; color: #f0d9a8; }
+#hud .plaque .bonus b { color: #fff1d6; }
+#hud .plaque .bonus.flash { animation: bonusflash 2.6s ease-out forwards; }
+@keyframes bonusflash { 0% { opacity: 0; transform: translate(-50%, 4px) scale(0.9); }
+  10% { opacity: 1; transform: translate(-50%, -4px) scale(1.1); text-shadow: 0 0 6px #000, 0 0 16px #ffcf70; }
+  25% { transform: translate(-50%, -4px) scale(1); } 75% { opacity: 1; } 100% { opacity: 0; transform: translate(-50%, -10px); } }
+#hud .plaque .lives { display: flex; justify-content: center; gap: 5px; margin-top: 5px; min-height: 10px; }
+#hud .plaque .lives i { width: 10px; height: 10px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #fff 0, #f3e8df 25%, #c8b3bd 70%, #7b6c80 100%);
+  box-shadow: 0 0 6px #ffe8c066, 0 1px 1px #000; }
+
+#hud .menu { position: absolute; top: max(10px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right));
+  pointer-events: auto; width: 38px; height: 38px; border-radius: 50%; font-size: 20px; line-height: 1; color: var(--gold);
+  background: radial-gradient(circle at 40% 35%, #3a0a12, #160305); border: 1px solid #c8973c99; cursor: pointer;
+  box-shadow: 0 2px 10px #000a, inset 0 0 0 1px #000; font-family: inherit; }
+
+#hud .floats { position: absolute; inset: 0; overflow: hidden; }
+#hud .float { position: absolute; transform: translate(-50%, -50%); font-weight: 700; font-size: 15px; letter-spacing: 0.08em;
+  text-shadow: 0 0 6px #000, 0 0 14px currentColor; animation: rise 1.3s ease-out forwards; white-space: nowrap; font-style: italic; }
+#hud .float.big { font-size: 22px; }
+@keyframes rise { from { opacity: 0; margin-top: 6px; } 15% { opacity: 1; } to { opacity: 0; margin-top: -46px; } }
+
+#hud .banner { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center; opacity: 0;
+  pointer-events: none; text-shadow: 0 0 10px #000, 0 0 30px #7a2bd8; }
+#hud .banner b { display: block; font-size: clamp(26px, 8vmin, 46px); letter-spacing: 0.14em; color: #fff3da; font-style: italic; }
+#hud .banner span { display: block; margin-top: 4px; font-size: 13px; letter-spacing: 0.2em; text-transform: uppercase; color: var(--gold); }
+#hud .banner.show { animation: banner 2.2s ease-out forwards; }
+@keyframes banner { 0% { opacity: 0; transform: translate(-50%, -40%) scale(0.92); } 14% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  70% { opacity: 1; } 100% { opacity: 0; transform: translate(-50%, -58%) scale(1.03); } }
+
+#hud .modal { position: absolute; inset: 0; display: grid; place-items: center; background: #0c0204b8; backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px); pointer-events: auto; }
+#hud .modal[hidden] { display: none; }
+#hud .card { text-align: center; padding: 26px 30px 22px; border-radius: 22px; max-width: min(90vw, 440px);
+  background: radial-gradient(ellipse at 50% 0%, #3b0a14f5, #170306f5 70%); border: 1px solid #d8a84d;
+  box-shadow: 0 0 0 4px #160305, 0 0 0 5px #b8862e88, 0 20px 60px #000c; }
+#hud .card h1 { font-size: clamp(44px, 13vmin, 72px); margin: 0; letter-spacing: 0.12em; font-style: italic; color: #fff3da;
+  text-shadow: 0 0 22px #e8c17066; font-weight: 400; }
+#hud .card h2 { font-size: 30px; margin: 2px 0 6px; letter-spacing: 0.1em; font-style: italic; font-weight: 400; color: #fff3da; }
+#hud .card .sigil { font-size: 30px; color: var(--gold); text-shadow: 0 0 14px #e8c170; }
+#hud .card .sigil.dim { color: #b48ae6; text-shadow: 0 0 14px #7a2bd8; }
+#hud .card .tag { color: #f2d3c3; font-size: 15px; line-height: 1.45; margin: 8px 0 18px; font-style: italic; }
+#hud .card .how, #hud .card .best, #hud .card .stats { color: #d9b27a; font-size: 12px; letter-spacing: 0.08em; margin: 12px 0 0; }
+#hud .card button { pointer-events: auto; font: inherit; color: var(--cream); cursor: pointer; border-radius: 999px;
+  border: 1px solid #c8973c; background: linear-gradient(180deg, #4b0d18, #210408); padding: 8px 16px; margin: 3px; font-size: 14px; letter-spacing: 0.06em; }
+#hud .card button.primary { font-size: 19px; padding: 10px 34px; letter-spacing: 0.16em; font-style: italic;
+  background: linear-gradient(180deg, #a87420, #5c3a0a); color: #fff8e6; border-color: #f2d08a; box-shadow: 0 0 18px #e8c17055; }
+#hud .card button.opt.on { background: linear-gradient(180deg, #8a5a12, #3d2406); color: #fff; border-color: #f2d08a; }
+#hud .card .row { display: flex; align-items: center; justify-content: center; gap: 4px; margin: 8px 0; flex-wrap: wrap; }
+#hud .card .row label { min-width: 120px; text-align: right; margin-right: 8px; color: var(--gold); font-size: 13px; letter-spacing: 0.08em; font-style: italic; }
+#hud .card .row2 { margin-top: 10px; }
+#hud .card .levels { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; margin-top: 16px; }
+#hud .card .levels .lv { font-size: 12.5px; padding: 6px 10px; text-align: left; border-radius: 10px; }
+#hud .card .levels .lv em { color: var(--gold); margin-right: 8px; font-size: 11px; }
+#hud .final { display: flex; gap: 10px; justify-content: center; margin: 12px 0 8px; flex-wrap: wrap; }
+#hud .final div { padding: 8px 14px; border-radius: 12px; background: #00000055; border: 1px solid #c8973c66; }
+#hud .final label { display: block; font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--gold); }
+#hud .final b { font-size: 22px; color: #fff; font-variant-numeric: lining-nums; }

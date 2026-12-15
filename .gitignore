@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.chrome-debug/
+.pearls-debug.json
+.pearlctl.json
+captures/
+*.log
+.DS_Store
+.vite/
+first-prompt.txt

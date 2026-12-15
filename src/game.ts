@@ -1,0 +1,361 @@
+// The game shell: fixed-step simulation, rendering, input, HUD, events → effects, saved progress.
+
+import { resizeGpu, type Gpu } from './gpu/device';
+import { Input } from './input';
+import { Renderer, type View } from './render/renderer';
+import { CHARM_INFO, LEVELS } from './sim/levels';
+import { PEARL_D } from './sim/path';
+import { CLASP_R, CHARM_LIFE, DT, Sim, type SimEvent } from './sim/sim';
+import { MELT_DUR } from './render/melt';
+import { spellLevel } from './render/spell';
+import { Hud, roman, type Settings } from './ui/hud';
+import type { CaptureResult, DebugHooks } from './debug/api';
+import { choose } from './sim/bot';
+import { mulberry32 } from './sim/rng';
+
+const PALETTE_CSS = ['#fff4e6', '#ffc23d', '#6fe08a', '#7fa0ff', '#cf8bff', '#8ff0d0'];
+
+const store = {
+  get<T>(k: string, d: T): T { try { const v = localStorage.getItem(k); return v ? { ...d, ...JSON.parse(v) } : d; } catch { return d; } },
+  set(k: string, v: unknown) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+
+function safeInsets() {
+  const el = document.createElement('div');
+  el.style.cssText = 'position:fixed;visibility:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
+  document.body.appendChild(el);
+  const cs = getComputedStyle(el);
+  const r = { top: parseFloat(cs.paddingTop) || 0, right: parseFloat(cs.paddingRight) || 0, bottom: parseFloat(cs.paddingBottom) || 0, left: parseFloat(cs.paddingLeft) || 0 };
+  el.remove();
+  return r;
+}
+
+export class Game {
+  sim: Sim;
+  renderer: Renderer;
+  input: Input;
+  hud: Hud;
+  view: View = { t: 0, throb: 0, intro: 0, bursts: [], ripples: [], guide: null, ammoSpin: 0, comboFlash: 0 };
+  paused = true;
+  keepAliveHidden = false;
+  /** Debug: a greedy bot plays (and clicks through the cards). */
+  autoplay = false;
+  private botRng = mulberry32(99);
+  settings: Settings;
+  progress: { unlocked: number; best: number };
+  onEvent: ((e: SimEvent) => void) | null = null;
+  onGesture: (() => void) | null = null;
+  private acc = 0;
+  private last = 0;
+  private fps = 60;
+  private cpuMs = 0;
+  private ticks = 0;
+  private insets = safeInsets();
+  private captures: Array<{ scale: number; resolve: (r: CaptureResult) => void }> = [];
+  private pendingModal: { at: number; fn: () => void } | null = null;
+  /** Debug: view time at which everything stops (a still frame for screenshots). */
+  freezeAt: number | null = null;
+  /** Debug: freeze `sec` seconds after the clear that reaches combo stage `combo`. */
+  private freezeAfterClear: { sec: number; combo: number } | null = null;
+
+  constructor(private gpu: Gpu, hudRoot: HTMLElement, seed: number) {
+    this.settings = store.get<Settings>('pearls.settings', { guide: 'subtle', sound: true });
+    this.progress = store.get('pearls.progress', { unlocked: 1, best: 0 });
+    this.sim = new Sim({ seed });
+    this.renderer = new Renderer(gpu);
+    this.hud = new Hud(hudRoot, {
+      start: (lv) => { this.sim.newGame(lv); this.paused = false; },
+      resume: () => { this.paused = false; },
+      retry: () => {
+        if (this.sim.phase === 'lost') this.sim.retry();
+        else { this.sim.score -= this.sim.levelScore; this.sim.startLevel(this.sim.levelIdx); }
+        this.paused = false;
+      },
+      next: () => { this.sim.nextLevel(); this.paused = false; },
+      newGame: () => { this.sim.newGame(0); this.paused = false; },
+      settings: (s) => { this.settings = s; store.set('pearls.settings', s); },
+    }, this.settings, () => Math.min(LEVELS.length, this.progress.unlocked));
+    this.input = new Input(gpu.canvas, () => this.renderer.layout, {
+      aim: (a) => this.sim.setAim(a),
+      fire: () => { if (!this.paused && !this.hud.modalOpen) this.sim.fire(); },
+      swap: () => { if (!this.paused && !this.hud.modalOpen) this.sim.swap(); },
+      pause: () => { if (this.hud.modalOpen) return; this.paused = true; this.hud.showPause(); },
+      gesture: () => this.onGesture?.(),
+    });
+    this.layout();
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && !this.keepAliveHidden && !this.paused && !this.hud.modalOpen) { this.paused = true; this.hud.showPause(); }
+    });
+  }
+
+  private layout() {
+    resizeGpu(this.gpu);
+    const L = this.renderer.updateLayout(this.insets);
+    this.hud.place(L);
+  }
+
+  start() {
+    this.hud.showTitle(this.progress.best);
+    const loop = (now: number) => {
+      this.frame(now);
+      if (document.hidden && this.keepAliveHidden) setTimeout(() => loop(performance.now()), 16);
+      else requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  }
+
+  private frame(now: number) {
+    const t0 = performance.now();
+    let dt = this.last ? Math.min(0.1, (now - this.last) / 1000) : 1 / 60;
+    this.last = now;
+    this.fps += (1 / Math.max(dt, 1e-3) - this.fps) * 0.05;
+    const rect = this.gpu.canvas.getBoundingClientRect();
+    if (Math.round(rect.width * this.gpu.dpr) !== this.gpu.width || Math.round(rect.height * this.gpu.dpr) !== this.gpu.height) {
+      this.insets = safeInsets();
+      this.layout();
+    }
+    const sim = this.sim;
+    const frozen = this.freezeAt !== null && this.view.t >= this.freezeAt;
+    if (frozen) dt = 0;
+    if (this.autoplay) this.autoStep();
+    const turn = this.input.keyTurn();
+    if (turn) sim.setAim(sim.aim + turn * dt);
+    if (!this.paused && !this.hud.modalOpen && !frozen) {
+      this.acc += dt;
+      while (this.acc >= DT) { sim.step(); this.ticks++; this.acc -= DT; }
+    }
+    for (const e of sim.events.splice(0)) this.handle(e);
+    if (this.pendingModal && this.view.t >= this.pendingModal.at) { const f = this.pendingModal.fn; this.pendingModal = null; f(); }
+
+    const v = this.view;
+    v.t += dt;
+    v.throb = 0.5 + 0.5 * Math.sin(v.t * Math.PI * 2 * 0.42);
+    v.intro = sim.phase === 'intro' ? sim.phaseT / 1.4 : 1;
+    v.ammoSpin += dt * 0.6;
+    v.comboFlash = Math.max(0, v.comboFlash - dt * 1.5);
+    v.bursts = v.bursts.filter((b) => v.t - b.t0 < b.dur);
+    v.ripples = v.ripples.filter((r) => v.t - r.t0 < 1.6);
+    v.guide = this.guide();
+    this.renderer.render(sim, v, () => this.onSubmitted());
+    this.hud.update(sim);
+    this.cpuMs += (performance.now() - t0 - this.cpuMs) * 0.05;
+  }
+
+  private autoStep() {
+    const sim = this.sim;
+    if (this.hud.modalOpen && !this.pendingModal) {
+      this.hud.close();
+      if (sim.phase === 'won') sim.nextLevel();
+      else if (sim.phase === 'lost') sim.retry();
+      else if (sim.phase === 'over') sim.newGame(0);
+      else if (this.paused) sim.newGame(sim.levelIdx);
+      this.paused = false;
+      return;
+    }
+    if (!sim.canFire()) return;
+    const c = choose(sim, this.botRng, 90);
+    if (c.swap) sim.swap();
+    sim.setAim(c.angle);
+    sim.fire();
+  }
+
+  private guide(): View['guide'] {
+    const sim = this.sim;
+    if (sim.phase !== 'play' || this.paused) return null;
+    const seer = sim.effects.seer > 0;
+    const mode = seer ? 'full' : this.settings.guide;
+    if (mode === 'off') return null;
+    const touch = this.input.pointerType !== 'mouse';
+    if (touch && !this.input.aiming && !seer) return null;
+    const hit = sim.probe(sim.aim);
+    const x0 = Math.cos(sim.aim) * CLASP_R * 1.15, y0 = Math.sin(sim.aim) * CLASP_R * 1.15;
+    const far = hit ? hit.dist : 1.5;
+    const strength = mode === 'full' ? 1 : 0.55;
+    const g: NonNullable<View['guide']> = { x0, y0, x1: Math.cos(sim.aim) * far, y1: Math.sin(sim.aim) * far, strength };
+    if (hit && (mode === 'full')) {
+      const st = sim.strands[hit.strand];
+      const p = st.pearls[hit.index];
+      const [tx, ty] = st.path.tan(p.s);
+      const sgn = hit.ahead ? 1 : -1;
+      g.ghost = { x: p.x + tx * PEARL_D * sgn * 0.75, y: p.y + ty * PEARL_D * sgn * 0.75 };
+    }
+    return g;
+  }
+
+  private burst(x: number, y: number, size: number, color: [number, number, number], strength = 1, dur = 0.6) {
+    this.view.bursts.push({ x, y, size, color, strength, dur, t0: this.view.t });
+  }
+
+  private handle(e: SimEvent) {
+    const L = this.renderer.layout, sim = this.sim;
+    this.onEvent?.(e);
+    switch (e.type) {
+      case 'levelStart':
+        this.hud.announce(LEVELS[e.level].name, `Niveau ${roman(e.level + 1)}`);
+        this.renderer.melt.clear();
+        this.view.ripples = [];
+        break;
+      case 'insert':
+        this.burst(e.x, e.y, PEARL_D * 1.1, [1, 0.95, 0.85], 0.45, 0.3);
+        this.view.ripples.push({ strand: e.strand, id: e.id, t0: this.view.t });
+        break;
+      case 'clear': {
+        this.renderer.melt.add(e.pearls, this.view.t, 1 + 0.15 * Math.min(spellLevel(e.combo), 4));
+        // a chain reaction calls up the spell: eddies, writhing worms and shimmer waves, more with each stage
+        if (e.cause === 'combo') this.renderer.spells.add(e.pearls, e.combo, this.view.t);
+        const fz = this.freezeAfterClear;
+        if (fz && e.combo >= fz.combo) { this.freezeAt = this.view.t + fz.sec; this.freezeAfterClear = null; }
+        const text = e.combo > 1 ? `×${e.combo}  +${e.score}` : `+${e.score}`;
+        this.hud.float(L, e.x, e.y, text, PALETTE_CSS[e.pearls[0]?.color ?? 0], e.combo > 1);
+        if (e.combo > 1) { this.view.comboFlash = 1; this.hud.bonus(e.score, e.combo); }
+        break;
+      }
+      case 'gap':
+        this.hud.float(L, e.x, e.y + 0.08, `${e.count > 1 ? `Double ` : ''}gap +${e.score}`, '#e8c170');
+        break;
+      case 'charmSpawn':
+        this.burst(e.x, e.y, PEARL_D * 2, [1, 0.85, 0.5], 1, 0.8);
+        break;
+      case 'charm': {
+        const info = CHARM_INFO[e.kind];
+        this.hud.announce(info.name, info.gloss);
+        this.burst(e.x, e.y, e.kind === 'unravel' ? PEARL_D * 3 : PEARL_D * 4, [1, 0.8, 0.45], 2, 1.0);
+        this.burst(0, 0, 1.4, [0.7, 0.4, 1], 0.6, 1.4);
+        break;
+      }
+      case 'seal':
+        this.hud.announce('Scellé', 'the source is sealed — clear the strand');
+        this.burst(0, 0, 1.6, [1, 0.75, 0.35], 1.2, 1.6);
+        for (const st of sim.strands) this.burst(st.path.x[0], st.path.y[0], PEARL_D * 4, [1, 0.8, 0.4], 2, 1.2);
+        break;
+      case 'drain':
+        this.hud.announce("L'abîme", 'the strand is lost');
+        break;
+      case 'won':
+        this.progress.unlocked = Math.max(this.progress.unlocked, Math.min(LEVELS.length, sim.levelIdx + 2));
+        this.progress.best = Math.max(this.progress.best, sim.score);
+        store.set('pearls.progress', this.progress);
+        this.pendingModal = { at: this.view.t + 2.0, fn: () => this.hud.showWon(sim, e.bonus, e.timeBonus) };
+        break;
+      case 'lifeLost':
+        if (e.lives > 0) this.pendingModal = { at: this.view.t + 0.6, fn: () => this.hud.showLost(sim) };
+        break;
+      case 'gameOver':
+        this.progress.best = Math.max(this.progress.best, sim.score);
+        store.set('pearls.progress', this.progress);
+        this.pendingModal = { at: this.view.t + 0.6, fn: () => this.hud.showOver(sim) };
+        break;
+      case 'extraLife':
+        this.hud.float(L, 0, 0.25, 'Une perle de plus', '#fff1d6', true);
+        break;
+      default:
+        break;
+    }
+  }
+
+  // ------------------------------------------------------------------ debug hooks
+
+  private onSubmitted() {
+    if (!this.captures.length) return;
+    const canvas = this.gpu.canvas;
+    for (const c of this.captures.splice(0)) {
+      if (c.scale >= 1) { c.resolve({ dataUrl: canvas.toDataURL('image/png'), width: canvas.width, height: canvas.height }); continue; }
+      const w = Math.max(1, Math.round(canvas.width * c.scale)), h = Math.max(1, Math.round(canvas.height * c.scale));
+      const off = document.createElement('canvas');
+      off.width = w; off.height = h;
+      off.getContext('2d')!.drawImage(canvas, 0, 0, w, h);
+      c.resolve({ dataUrl: off.toDataURL('image/png'), width: w, height: h });
+    }
+  }
+
+  /**
+   * Debug scenarios (pearlctl scenario <name>):
+   *   strand[@level]   a long mixed strand, nothing spawning (the force ribbon and motes)
+   *   melt[@k]         a run of four clears; with k, freeze k melt-durations after the clear
+   *   combo[@k]        a clear that pulls back into two more (chain reaction); k: seconds after the last stage
+   *   cascade[@k[:n]]  a five-stage chain reaction; k: seconds after stage n (default the last)
+   *   nearGoal[@sec]   the lead pearl at the abyss (danger)
+   *   charms           all four charm pearls in a strand
+   */
+  scenario(name: string, seed = 1) {
+    const [base, arg] = name.split('@');
+    const [ka, na] = (arg ?? '').split(':');
+    const k = ka !== '' ? Number(ka) : NaN;
+    const stage = na ? Number(na) : 0;
+    const sim = this.sim, D = PEARL_D;
+    this.hud.close();
+    this.autoplay = false;
+    this.paused = false;
+    this.pendingModal = null;
+    this.freezeAt = null;
+    this.freezeAfterClear = null;
+    sim.newGame(base === 'strand' && Number.isFinite(k) ? Math.max(0, Math.min(LEVELS.length - 1, k - 1)) : 0);
+    sim.noSpawn = true;
+    const rnd = mulberry32(seed);
+    const mixed = (n: number) => {
+      const c: number[] = [];
+      for (let i = 0; i < n; i++) {
+        let x: number;
+        do x = Math.floor(rnd() * sim.level.colors); while (i >= 2 && c[i - 1] === x && c[i - 2] === x);
+        c.push(x);
+      }
+      return c;
+    };
+    const fill = (si: number, leadFrac: number, cols: number[]) => {
+      const L = sim.strands[si].path.length;
+      sim.setPearls(si, cols, leadFrac * L - (cols.length - 1) * D);
+    };
+    const others = (from: number, n: number, lead: number) => { for (let si = from; si < sim.strands.length; si++) fill(si, lead, mixed(n)); };
+    switch (base) {
+      case 'strand':
+        others(0, 26, 0.55);
+        break;
+      case 'melt':
+        fill(0, 0.42, [0, 1, 3, 0, 2, 2, 2, 1, 3, 0, 1, 1, 3, 2, 0, 1]);
+        others(1, 14, 0.4);
+        sim.insertColor(0, 5, true, 2);
+        if (Number.isFinite(k)) this.freezeAfterClear = { sec: k * MELT_DUR, combo: 1 };
+        break;
+      case 'combo':
+        fill(0, 0.42, [0, 3, 1, 1, 2, 2, 3, 3, 2, 2, 1, 1, 0, 3, 0, 1]);
+        others(1, 14, 0.4);
+        sim.insertColor(0, 7, true, 3);
+        if (Number.isFinite(k)) this.freezeAfterClear = { sec: k, combo: 3 };
+        break;
+      case 'cascade':
+        fill(0, 0.5, [1, 0, 0, 3, 3, 2, 2, 1, 1, 0, 0, 1, 1, 2, 2, 3, 3, 0, 0, 2]);
+        others(1, 14, 0.4);
+        sim.insertColor(0, 9, true, 0);
+        if (Number.isFinite(k)) this.freezeAfterClear = { sec: k, combo: stage || 5 };
+        break;
+      case 'nearGoal':
+        others(0, 34, 0.94);
+        if (Number.isFinite(k)) this.freezeAt = this.view.t + k;
+        break;
+      case 'charms': {
+        others(0, 24, 0.6);
+        const ps = sim.strands[0].pearls;
+        (['rewind', 'stasis', 'seer', 'unravel'] as const).forEach((c, i) => { const p = ps[4 + i * 5]; p.charm = c; p.charmT = CHARM_LIFE; });
+        break;
+      }
+      default:
+        throw new Error(`unknown scenario '${name}': strand[@level] melt[@k] combo[@k] cascade[@k] nearGoal[@sec] charms`);
+    }
+    return { scenario: name, ...sim.snapshot() };
+  }
+
+  debugHooks(): DebugHooks {
+    return {
+      state: () => ({
+        ...this.sim.snapshot(), paused: this.paused, modal: this.hud.modalOpen,
+        gpu: { tier: this.gpu.tier, size: [this.gpu.width, this.gpu.height], dpr: this.gpu.dpr, adapter: this.gpu.adapterInfo },
+        layout: { portrait: this.renderer.layout.portrait, k: +this.renderer.layout.k.toFixed(1) },
+      }),
+      capture: (scale) => new Promise((resolve) => this.captures.push({ scale: scale || 1, resolve })),
+      perf: () => ({ fps: +this.fps.toFixed(1), cpuMs: +this.cpuMs.toFixed(2), ticks: this.ticks, pearls: this.sim.pearlCount() }),
+      aim: (deg) => { this.sim.setAim((deg * Math.PI) / 180); return { aim: deg }; },
+      scenario: (name, seed) => this.scenario(name, seed),
+      fire: () => ({ fired: this.sim.fire() }),
+    };
+  }
+}

@@ -1,0 +1,357 @@
+// Pearls as sphere impostors: an analytic sphere per instanced quad, rotated by each pearl's rolling
+// quaternion so nacre features roll with it. Layers: a wrap-lit translucent body, thin-film nacre
+// interference (three wavelengths), the luster reflection of the atelier, an iridescent orient at the
+// rim, faint growth rings, a breathing inner glow and, for charm pearls, a Latin spell sigil.
+// Writes depth so the force ribbon can weave in front of and behind them. Also draws soft shadows.
+
+import { ALL } from './wgsl';
+
+export const INSTANCE_FLOATS = 16;
+export const MAX_PEARLS = 768;
+
+/** Instance flags. */
+export const FLAG_CLIP = 1;     // clip against tunnel covers
+export const FLAG_GHOST = 2;    // aim preview ghost
+export const FLAG_AMMO = 4;     // the pearl held in the clasp
+
+const COMMON = ALL + /* wgsl */ `
+struct Inst { p: vec4f, q: vec4f, a: vec4f, e: vec4f };
+// p: x, y, z (float height), radius   q: orientation
+// a: colour, charm (0 none, 1 rewind, 2 stasis, 3 seer, 4 solve), glow, flags
+// e: alpha, charm life 0..1, seed, emphasis
+@group(1) @binding(0) var<storage, read> inst: array<Inst>;
+@group(1) @binding(1) var boardMat: texture_2d<f32>;
+
+fn qrot(q: vec4f, v: vec3f) -> vec3f { let t = 2.0 * cross(q.xyz, v); return v + q.w * t + cross(q.xyz, t); }
+fn corner(vi: u32) -> vec2f {
+  var c = array<vec2f, 6>(vec2f(-1, -1), vec2f(1, -1), vec2f(-1, 1), vec2f(-1, 1), vec2f(1, -1), vec2f(1, 1));
+  return c[vi];
+}
+fn hasFlag(f: f32, bit: u32) -> bool { return (u32(f + 0.5) & bit) != 0u; }
+`;
+
+const PEARL_WGSL = COMMON + /* wgsl */ `
+const MARGIN = 1.7;
+struct VOut {
+  @builtin(position) pos: vec4f,
+  @location(0) lp: vec2f,
+  @location(1) @interpolate(flat) p: vec4f,
+  @location(2) @interpolate(flat) q: vec4f,
+  @location(3) @interpolate(flat) a: vec4f,
+  @location(4) @interpolate(flat) e: vec4f,
+};
+@vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+  let I = inst[ii];
+  let c = corner(vi) * MARGIN;
+  var o: VOut;
+  o.pos = clipOfBoard(I.p.xy + c * I.p.w);
+  o.lp = c;
+  o.p = I.p; o.q = I.q; o.a = I.a; o.e = I.e;
+  return o;
+}
+
+// --- spell sigils (in the pearl's face, unit radius)
+fn sdSeg(p: vec2f, a: vec2f, b: vec2f) -> f32 { let pa = p - a; let ba = b - a; let h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0); return length(pa - ba * h); }
+fn sigil(kind: i32, p: vec2f) -> f32 {
+  if (kind == 1) {        // Retrorsum: a turning arrow
+    let r = length(p); let a = atan2(p.y, p.x);
+    var d = abs(r - 0.42);
+    if (a > 2.4 || a < -2.9) { d = 1.0; }
+    let tip = vec2f(cos(2.4), sin(2.4)) * 0.42;
+    d = min(d, min(sdSeg(p, tip, tip + vec2f(0.24, 0.05)), sdSeg(p, tip, tip + vec2f(0.02, -0.25))));
+    return d;
+  }
+  if (kind == 2) {        // Quies: an hourglass
+    var d = sdSeg(p, vec2f(-0.3, 0.42), vec2f(0.3, 0.42));
+    d = min(d, sdSeg(p, vec2f(-0.3, -0.42), vec2f(0.3, -0.42)));
+    d = min(d, sdSeg(p, vec2f(-0.26, 0.4), vec2f(0.26, -0.4)));
+    d = min(d, sdSeg(p, vec2f(0.26, 0.4), vec2f(-0.26, -0.4)));
+    return d;
+  }
+  if (kind == 3) {        // Oculus: an eye
+    let up = abs(length(p - vec2f(0.0, -0.36)) - 0.62);
+    let dn = abs(length(p - vec2f(0.0, 0.36)) - 0.62);
+    var lid = min(select(1.0, up, p.y > 0.0), select(1.0, dn, p.y < 0.0));
+    if (abs(p.x) > 0.5) { lid = 1.0; }
+    return min(lid, abs(length(p) - 0.13));
+  }
+  // Solve: an eight-rayed star
+  let a = atan2(p.y, p.x);
+  let r = length(p);
+  let k = abs(fract(a / (TAU / 8.0)) - 0.5) * (TAU / 8.0);
+  return min(abs(r * sin(k)) + max(r - 0.48, 0.0) * 2.0, abs(r - 0.12));
+}
+
+// --- colour patterns, so every colour can be told at a glance (uv: the facing hemisphere, unit radius)
+fn bandMask(r: f32, r0: f32, r1: f32, aa: f32) -> f32 { return smoothstep(r0 - aa, r0 + aa, r) * (1.0 - smoothstep(r1 - aa, r1 + aa, r)); }
+fn pearlPattern(ci: u32, uv: vec2f, aa: f32) -> f32 {
+  let r = length(uv);
+  let a = atan2(uv.y, uv.x);
+  if (ci == 1u) {          // Gold: rings, like a circled pearl
+    return bandMask(r, 0.24, 0.38, aa) + bandMask(r, 0.62, 0.76, aa);
+  }
+  if (ci == 2u) {          // Jade: a dot at the heart and six around it
+    var d = r - 0.17;
+    for (var k = 0; k < 6; k++) {
+      let ang = f32(k) * TAU / 6.0;
+      d = min(d, length(uv - vec2f(cos(ang), sin(ang)) * 0.6) - 0.15);
+    }
+    return 1.0 - smoothstep(-aa, aa, d);
+  }
+  if (ci == 3u) {          // Azure: a two-armed swirl
+    let f = sin(2.0 * a + r * 8.5);
+    return smoothstep(0.2 - aa * 6.0, 0.2 + aa * 6.0, f) * smoothstep(0.08, 0.22, r);
+  }
+  if (ci == 4u) {          // Amethyst: a six-rayed star
+    let sector = TAU / 6.0;
+    let k = abs(fract(a / sector + 0.5) - 0.5) * sector;
+    let d = r * sin(k) - 0.11 * (1.0 - 0.75 * r);
+    return (1.0 - smoothstep(-aa, aa, d)) * (1.0 - smoothstep(0.86, 0.96, r));
+  }
+  if (ci == 5u) {          // Tahitian black: flecks of gold
+    let g = uv * 4.2;
+    let cell = floor(g);
+    var m = 0.0;
+    for (var j = -1; j <= 1; j++) {
+      for (var i = -1; i <= 1; i++) {
+        let c = cell + vec2f(f32(i), f32(j));
+        let h = hash22(c + 7.3);
+        let sz = 0.1 + 0.1 * h.y;
+        let o = c + 0.2 + 0.6 * h;
+        m = max(m, (1.0 - smoothstep(sz - aa * 4.2, sz + aa * 4.2, length(g - o))) * step(0.25, h.x));
+      }
+    }
+    return m;
+  }
+  return 0.0;
+}
+
+struct FOut { @location(0) color: vec4f, @builtin(frag_depth) depth: f32 };
+
+@fragment fn fs(i: VOut) -> FOut {
+  var o: FOut;
+  let R = i.p.w;
+  let lp = i.lp;
+  let r2 = dot(lp, lp);
+  let r = sqrt(r2);
+  let ci = u32(i.a.x + 0.5) % 6u;
+  let glowC = PEARL_GLOW[ci];
+  let throb = F.time.y;
+  let flags = i.a.w;
+  let alpha = i.e.x;
+  if (hasFlag(flags, 1u)) {
+    let cov = textureLoad(boardMat, vec2i(i.pos.xy), 0).z;
+    if (cov > 0.5) { discard; }
+  }
+  let pxR = R * F.board.z;
+  let aaW = 1.5 / max(pxR, 1.0);
+  if (r > 1.0 + aaW) {
+    // aura: the pearl's own light on the air (additive: alpha 0, premultiplied)
+    let k = (r - 1.0) / (MARGIN - 1.0);
+    let charm = i.a.y;
+    var aura = glowC * (0.05 + 0.06 * throb + 0.9 * i.a.z) * exp(-k * 5.0) * (1.0 - k);
+    if (charm > 0.5) {
+      let pulse = 0.6 + 0.4 * sin(F.time.x * 5.0 + i.e.z * 10.0);
+      aura += vec3f(1.0, 0.85, 0.5) * 0.9 * pulse * exp(-k * 3.0) * (1.0 - k) * min(1.0, i.e.y * 4.0);
+    }
+    if (hasFlag(flags, 2u)) { aura *= 0.0; }
+    o.color = vec4f(aura * alpha, 0.0);
+    o.depth = 1.0;
+    return o;
+  }
+  let edge = 1.0 - smoothstep(1.0 - aaW, 1.0 + aaW, r);
+  let rr = min(r2, 1.0);
+  let N = normalize(vec3f(lp, sqrt(max(1.0 - rr, 0.0))));
+  let V = vec3f(0.0, 0.0, 1.0);
+  let NdV = max(N.z, 0.0);
+  let No = qrot(vec4f(-i.q.xyz, i.q.w), N);
+  var body = PEARL_BODY[ci];
+  let over = PEARL_OVERTONE[ci];
+  // the colour's pattern, facing the viewer and wrapped onto the sphere
+  let seed0 = i.e.z;
+  let pr = seed0 * TAU + F.time.x * 0.03;
+  let uvS = select(vec2f(0.0), lp / max(r, 1e-4) * acos(clamp(NdV, 0.0, 1.0)) / (PI * 0.5), r > 1e-4);
+  let uvR = mat2x2f(cos(pr), sin(pr), -sin(pr), cos(pr)) * uvS;
+  let patK = select(1.0, 0.45, i.a.y > 0.5);
+  let pat = pearlPattern(ci, uvR, aaW * 1.6) * patK;
+  body = mix(body, PEARL_INK[ci], pat * 0.8);
+
+  // nacre: thin-film interference in aragonite platelets (n = 1.53), thickness drifting in object space
+  let seed = i.e.z;
+  let thick = 330.0 + 300.0 * fbm3(No * 2.1 + vec3f(seed * 11.0, F.time.x * 0.025, seed * 3.0));
+  let sinT = sqrt(max(0.0, 1.0 - NdV * NdV)) / 1.53;
+  let cosT = sqrt(max(0.0, 1.0 - sinT * sinT));
+  let opd = 2.0 * 1.53 * thick * cosT;
+  let film = 0.5 + 0.5 * cos(TAU * opd / vec3f(640.0, 535.0, 455.0));
+
+  // body: soft translucent wrap lighting
+  var lit = vec3f(0.0);
+  let Lk = normalize(F.key.xyz); let Lf = normalize(F.fill.xyz);
+  let wk = max((dot(N, Lk) + 0.45) / 1.45, 0.0);
+  let wf = max((dot(N, Lf) + 0.45) / 1.45, 0.0);
+  lit += F.keyCol.rgb * F.key.w * wk + F.fillCol.rgb * F.fill.w * wf;
+  let sp = vec3f(F.spell.xy - i.p.xy, F.spell.z - i.p.z);
+  let Ls = normalize(sp);
+  let spI = F.spell.w / (1.0 + dot(sp, sp) * 6.0);
+  lit += F.spellCol.rgb * spI * max((dot(N, Ls) + 0.4) / 1.4, 0.0);
+  lit += envColor(N, 0.95) * 1.4;
+  var c = body * lit * 0.3;
+  // limb: the body dims toward the rim where the light skims the nacre
+  c *= 0.72 + 0.28 * pow(NdV, 0.6);
+  // overtone: a translucent tint that rises toward the rim
+  c *= mix(vec3f(1.0), over, 0.55 * pow(1.0 - NdV, 1.3));
+  // growth rings: faint circles in the nacre
+  let rings = sin(No.z * 34.0 + fbm3(No * 4.0 + seed) * 6.0);
+  c *= 1.0 + 0.04 * rings;
+
+  // luster: the sharp reflection of the atelier, tinted by the film
+  let Rv = reflect(-V, N);
+  // nacre is a stack of platelets: its luster is far stronger than a single interface's 4 %
+  let fres = 0.11 + 0.89 * pow(1.0 - NdV, 4.0);
+  let irid = mix(vec3f(1.0), film * 1.7, 0.4);
+  // coloured pearls have coloured luster: the broad reflection takes the body's hue
+  let hue = body / max(max(body.r, body.g), max(body.b, 0.06));
+  let tint = mix(vec3f(1.0), hue, 0.6);
+  c += envColor(Rv, 0.06) * fres * irid * mix(vec3f(1.0), hue, 0.25);
+  c += envColor(Rv, 0.32) * fres * irid * tint * mix(0.3, 0.6, dot(body, vec3f(0.33)));
+  c += specGGX(N, V, Lk, vec3f(0.1), 0.09) * F.keyCol.rgb * F.key.w * irid * 1.8;
+  c += specGGX(N, V, Lk, vec3f(0.1), 0.3) * F.keyCol.rgb * F.key.w * irid * 0.8;
+  c += specGGX(N, V, Ls, vec3f(0.1), 0.16) * F.spellCol.rgb * spI * irid;
+  // orient: iridescence glowing under the surface
+  c += film * over * pow(1.0 - NdV, 1.4) * 0.16 * (0.7 + 0.3 * throb);
+  c += film * 0.035 * (0.5 + 0.5 * sin(F.time.x * 0.7 + seed * 20.0));
+  // the black pearl's gold flecks catch the light
+  if (ci == 5u) { c += PEARL_INK[5] * pat * (0.1 + 0.08 * sin(F.time.x * 2.0 + seed * 30.0)); }
+
+  // the inner light: breathing, flaring with glow
+  c += glowC * (0.025 + 0.035 * throb) * (0.3 + 0.7 * NdV);
+  c += glowC * i.a.z * (0.5 + 0.5 * NdV) * 1.4;
+  c += vec3f(1.0, 0.95, 0.85) * i.e.w * 0.25 * (1.0 - NdV);
+
+  // charm sigil, engraved in light
+  let charm = i32(i.a.y + 0.5);
+  if (charm > 0) {
+    let life = i.e.y;
+    let flick = select(1.0, 0.55 + 0.45 * sin(F.time.x * 18.0), life < 0.25);
+    let ang = F.time.x * 0.6;
+    let sp2 = mat2x2f(cos(ang), sin(ang), -sin(ang), cos(ang)) * lp / 0.86;
+    let d = sigil(charm, sp2);
+    let ink = 1.0 - smoothstep(0.035, 0.07 + aaW * 2.0, d);
+    c = mix(c, c * 0.35, 0.5 * (1.0 - smoothstep(0.0, 0.2, d)));
+    c += vec3f(1.0, 0.82, 0.45) * ink * 3.0 * flick;
+  }
+  if (hasFlag(flags, 2u)) { c = mix(c, glowC * 0.4, 0.5); }
+  let a = edge * alpha;
+  o.color = vec4f(c * a, a);
+  o.depth = clamp(0.5 - (i.p.z + N.z * R) * 0.5, 0.0, 1.0);
+  return o;
+}
+`;
+
+const SHADOW_WGSL = COMMON + /* wgsl */ `
+const SM = 2.2;
+struct VOut { @builtin(position) pos: vec4f, @location(0) lp: vec2f, @location(1) @interpolate(flat) p: vec4f, @location(2) @interpolate(flat) a: vec4f, @location(3) @interpolate(flat) e: vec4f };
+@vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+  let I = inst[ii];
+  let L = normalize(F.key.xyz);
+  let off = -L.xy / max(L.z, 0.2) * (I.p.z + I.p.w * 0.85);
+  let c = corner(vi) * SM;
+  var o: VOut;
+  o.pos = clipOfBoard(I.p.xy + off + c * I.p.w);
+  o.lp = c; o.p = I.p; o.a = I.a; o.e = I.e;
+  return o;
+}
+@fragment fn fs(i: VOut) -> @location(0) vec4f {
+  if (hasFlag(i.a.w, 1u)) {
+    let cov = textureLoad(boardMat, vec2i(i.pos.xy), 0).z;
+    if (cov > 0.5) { discard; }
+  }
+  if (hasFlag(i.a.w, 2u)) { discard; }
+  let soft = 0.55 + i.p.z / i.p.w * 1.6;
+  let d = length(i.lp) / soft;
+  let a = 0.72 * exp(-d * d * 1.6) * i.e.x;
+  return vec4f(0.0, 0.0, 0.0, a);
+}
+`;
+
+export class Pearls {
+  private pipe: GPURenderPipeline;
+  private shadowPipe: GPURenderPipeline;
+  private buf: GPUBuffer;
+  private bgl: GPUBindGroupLayout;
+  private bg: GPUBindGroup | null = null;
+  private matView: GPUTextureView | null = null;
+  data = new Float32Array(MAX_PEARLS * INSTANCE_FLOATS);
+  count = 0;
+
+  constructor(private device: GPUDevice, frameBGL: GPUBindGroupLayout, hdr: GPUTextureFormat, depth: GPUTextureFormat) {
+    this.buf = device.createBuffer({ label: 'pearl-instances', size: this.data.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    this.bgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+        { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      ],
+    });
+    const layout = device.createPipelineLayout({ bindGroupLayouts: [frameBGL, this.bgl] });
+    const mod = device.createShaderModule({ label: 'pearls', code: PEARL_WGSL });
+    this.pipe = device.createRenderPipeline({
+      label: 'pearls', layout,
+      vertex: { module: mod, entryPoint: 'vs' },
+      fragment: {
+        module: mod, entryPoint: 'fs',
+        targets: [{ format: hdr, blend: { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } } }],
+      },
+      depthStencil: { format: depth, depthWriteEnabled: true, depthCompare: 'less-equal' },
+      primitive: { topology: 'triangle-list' },
+    });
+    const smod = device.createShaderModule({ label: 'pearl-shadows', code: SHADOW_WGSL });
+    this.shadowPipe = device.createRenderPipeline({
+      label: 'pearl-shadows', layout,
+      vertex: { module: smod, entryPoint: 'vs' },
+      fragment: {
+        module: smod, entryPoint: 'fs',
+        targets: [{ format: hdr, blend: { color: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }],
+      },
+      depthStencil: { format: depth, depthWriteEnabled: false, depthCompare: 'always' },
+      primitive: { topology: 'triangle-list' },
+    });
+  }
+
+  begin() { this.count = 0; }
+
+  push(x: number, y: number, z: number, r: number, q: ArrayLike<number>, color: number, charm: number, glow: number, flags: number,
+    alpha = 1, charmLife = 1, seed = 0, emph = 0) {
+    if (this.count >= MAX_PEARLS) return;
+    const o = this.count++ * INSTANCE_FLOATS, d = this.data;
+    d[o] = x; d[o + 1] = y; d[o + 2] = z; d[o + 3] = r;
+    d[o + 4] = q[0]; d[o + 5] = q[1]; d[o + 6] = q[2]; d[o + 7] = q[3];
+    d[o + 8] = color; d[o + 9] = charm; d[o + 10] = glow; d[o + 11] = flags;
+    d[o + 12] = alpha; d[o + 13] = charmLife; d[o + 14] = seed; d[o + 15] = emph;
+  }
+
+  upload(matView: GPUTextureView) {
+    if (this.count) this.device.queue.writeBuffer(this.buf, 0, this.data, 0, this.count * INSTANCE_FLOATS);
+    if (matView !== this.matView || !this.bg) {
+      this.matView = matView;
+      this.bg = this.device.createBindGroup({ layout: this.bgl, entries: [{ binding: 0, resource: { buffer: this.buf } }, { binding: 1, resource: matView }] });
+    }
+  }
+
+  get buffer() { return this.buf; }
+
+  drawShadows(pass: GPURenderPassEncoder, frameBG: GPUBindGroup) {
+    if (!this.count || !this.bg) return;
+    pass.setPipeline(this.shadowPipe);
+    pass.setBindGroup(0, frameBG);
+    pass.setBindGroup(1, this.bg);
+    pass.draw(6, this.count);
+  }
+
+  draw(pass: GPURenderPassEncoder, frameBG: GPUBindGroup) {
+    if (!this.count || !this.bg) return;
+    pass.setPipeline(this.pipe);
+    pass.setBindGroup(0, frameBG);
+    pass.setBindGroup(1, this.bg);
+    pass.draw(6, this.count);
+  }
+}

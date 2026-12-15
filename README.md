@@ -12,6 +12,10 @@ more to melt them away. Chain reactions call up spells of light that grow, swirl
 - **Updates and offline:** whenever the network answers, a launch or reload gets the latest version;
   without one (airplane mode) the installed copy plays. An update found while the app is open is
   applied at the next title screen, never in the middle of a game.
+- **Your records:** the Hall of Pearls (your ten best games) and a jewel box are kept in this browser.
+  Beside the score, a thread fills toward your best; pass it and a diamond is set, cut finer the
+  further you go. Each level's best earns its own gem, and a few treasures are hidden. Nothing is
+  random and nothing is ever taken away.
 - **Desktop:** any browser with WebGPU (Chrome, Edge, Safari 26+). Mouse or trackpad to aim, click to
   shoot, right-click or Space to swap.
 

@@ -1,9 +1,12 @@
 // DOM HUD over the WebGPU canvas: two plaques set into the cartouches, score floats, spell
-// announcements, and the modal cards (title, pause and settings, level won, life lost, game over).
+// announcements, the records (the best to beat, the Hall of Pearls, the jewel box, jewels revealed),
+// and the modal cards (title, pause and settings, level won, life lost, game over).
 
 import type { Layout } from '../render/layout';
 import type { Sim } from '../sim/sim';
 import { LEVELS } from '../sim/levels';
+import { GRADE_NAMES, fmt, isHidden, type Grade, type Jewel, type JewelKind, type Records, type RunSummary } from '../records';
+import { JEWELS, JEWEL_ORDER, gemSvg, gradeLabel, settingSvg } from './gems';
 
 export type AimGuide = 'off' | 'subtle' | 'full';
 export interface Settings { guide: AimGuide; sound: boolean }
@@ -12,9 +15,12 @@ export interface Settings { guide: AimGuide; sound: boolean }
 const STAGE = ['', '', 'Double', 'Triple', 'Quadruple', 'Quintuple', 'Sextuple', 'Septuple', 'Octuple'];
 const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
 export const roman = (n: number) => ROMAN[n - 1] ?? String(n);
+export const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
 
 export interface HudActions {
   start(level: number): void;
+  /** Back to the title from a game in hand: the run ends. */
+  abandon(): RunSummary | null;
   resume(): void;
   retry(): void;
   next(): void;
@@ -43,6 +49,16 @@ export class Hud {
   private tickT = 0;
   private tally = 0;
   private tallyT = -1e9;
+  private hallEl: HTMLElement;
+  private boxEl: HTMLElement;
+  private revealEl: HTMLElement;
+  private reveals: Array<{ kind: JewelKind; grade: Grade; title: string; sub: string }> = [];
+  private revealing = false;
+  private progKey = '';
+  private sideKey = '';
+  private note: { text: string; until: number } | null = null;
+  /** The records the HUD shows (set by the game). */
+  records: Records | null = null;
   modalOpen = false;
   /** The title card is up: no game in hand, a safe moment to load a new version. */
   atTitle = false;
@@ -51,8 +67,11 @@ export class Hud {
   constructor(root: HTMLElement, private actions: HudActions, public settings: Settings, public unlocked: () => number) {
     this.root = root;
     root.innerHTML = `
-      <div class="plaque a"><div class="lvl"></div><div class="name"></div></div>
-      <div class="plaque b"><div class="bonus"></div><div class="score"></div><div class="lives"></div></div>
+      <div class="plaque a"><div class="lvl"></div><div class="name"></div><div class="lbest"><i class="bar"><b></b></i><span></span></div></div>
+      <div class="plaque b"><div class="bonus"></div><div class="score"></div><i class="bar"><b></b></i><div class="row2"><span class="bt"></span><div class="lives"></div></div></div>
+      <div class="hall side" hidden></div>
+      <div class="box side" hidden></div>
+      <div class="reveal"></div>
       <button class="menu" aria-label="Menu">❦</button>
       <div class="floats"></div>
       <div class="banner"></div>
@@ -68,6 +87,9 @@ export class Hud {
     this.rail = root.querySelector('.dial .rail')!;
     this.scoreEl = this.b.querySelector('.score')!;
     this.bonusEl = this.b.querySelector('.bonus')!;
+    this.hallEl = root.querySelector('.hall.side')!;
+    this.boxEl = root.querySelector('.box.side')!;
+    this.revealEl = root.querySelector('.reveal')!;
     this.menuBtn.addEventListener('click', (e) => { e.stopPropagation(); this.showPause(); });
   }
 
@@ -97,6 +119,24 @@ export class Hud {
       put(this.a, L.hud[0]);
       put(this.b, L.hud[1]);
     }
+    // desktop, side by side: the hall under the score's cartouche, the jewel box under the level's;
+    // jewels are revealed above the score. Elsewhere a jewel is revealed in place of the level plaque.
+    const side = !L.compact && !L.portrait;
+    this.hallEl.hidden = this.boxEl.hidden = !side;
+    this.root.classList.toggle('side', side);
+    if (side) {
+      const [h0, h1] = L.hud;
+      const wcap = 300 * d;
+      at(this.hallEl, h1.x + h1.w / 2, h1.y + h1.h * 0.765, Math.min(h1.w * 0.76, wcap));
+      at(this.boxEl, h0.x + h0.w / 2, h0.y + h0.h * 0.765, Math.min(h0.w * 0.76, wcap));
+      at(this.revealEl, h1.x + h1.w / 2, h1.y + h1.h * 0.13, Math.min(h1.w * 0.76, wcap));
+    } else {
+      const r = this.a.getBoundingClientRect();
+      this.revealEl.style.left = this.a.style.left;
+      this.revealEl.style.top = this.a.style.top;
+      this.revealEl.style.width = `${Math.max(r.width, parseFloat(this.a.style.width) || 0)}px`;
+    }
+    this.sideKey = '';
     const D = L.dial;
     this.dialEl.hidden = !D;
     if (D) {
@@ -132,6 +172,108 @@ export class Hud {
     this.a.querySelector('.name')!.textContent = sim.level.name;
     this.scoreEl.textContent = shown.toLocaleString('en-US');
     this.b.querySelector('.lives')!.innerHTML = '<i></i>'.repeat(Math.max(0, sim.lives));
+  }
+
+  // ------------------------------------------------------------------ records
+
+  /** The best to beat beside the score, this level's best beside its name, and (desktop) the hall and box. */
+  progress(sim: Sim) {
+    const R = this.records;
+    if (!R) return;
+    const best = R.best, score = Math.floor(this.shown);
+    const lb = R.levelBest, ls = sim.levelScore;
+    const now = performance.now();
+    if (this.note && now > this.note.until) this.note = null;
+    const key = `${best}|${score}|${R.passed}|${lb}|${ls}|${R.levelBeaten}|${R.inRun}|${this.note?.text ?? ''}|${sim.levelIdx}`;
+    if (key !== this.progKey) {
+      this.progKey = key;
+      // the score's side: how far to the best, then how far past it
+      const bar = this.b.querySelector<HTMLElement>('.bar')!, bt = this.b.querySelector<HTMLElement>('.bt')!;
+      const has = best > 0 && R.inRun;
+      const frac = has ? Math.min(1, score / best) : 0;
+      bar.hidden = !has;
+      (bar.firstElementChild as HTMLElement).style.width = `${(frac * 100).toFixed(1)}%`;
+      const passed = R.passed && has;
+      this.b.classList.toggle('near', has && !passed && frac >= 0.9);
+      this.b.classList.toggle('passed', passed);
+      bt.textContent = this.note?.text ?? (passed ? `new best +${fmt(score - best)}` : has ? `best ${fmt(best)}` : best > 0 ? `best ${fmt(best)}` : '');
+      // the level's side
+      const lbe = this.a.querySelector<HTMLElement>('.lbest')!;
+      const lhas = lb > 0 && R.inRun;
+      lbe.hidden = !lhas;
+      if (lhas) {
+        (lbe.querySelector('.bar b') as HTMLElement).style.width = `${(Math.min(1, ls / lb) * 100).toFixed(1)}%`;
+        lbe.querySelector('span')!.textContent = R.levelBeaten ? 'past your best here' : `best here ${fmt(lb)}`;
+      }
+      this.a.classList.toggle('passed', lhas && R.levelBeaten);
+      this.a.classList.toggle('near', lhas && !R.levelBeaten && ls / lb >= 0.9);
+    }
+    if (!this.hallEl.hidden) {
+      const skey = `${score}|${R.jewels.length}|${R.rank()}|${R.hall().length}`;
+      if (skey !== this.sideKey) {
+        this.sideKey = skey;
+        this.hallEl.innerHTML = this.hallHtml(5);
+        this.boxEl.innerHTML = this.boxHtml(26, true);
+      }
+    }
+  }
+
+  /** A passing word beside the score (a climb in the hall), for a few seconds. */
+  notice(text: string, ms = 3200) { this.note = { text, until: performance.now() + ms }; }
+
+  /** A jewel appears beside the plaques, a sheen crosses it once, and it fades. One at a time. */
+  reveal(kind: JewelKind, grade: Grade, title: string, sub: string) {
+    this.reveals.push({ kind, grade, title, sub });
+    if (!this.revealing) this.nextReveal();
+  }
+
+  private nextReveal() {
+    const r = this.reveals.shift();
+    if (!r) { this.revealing = false; this.root.classList.remove('revealing'); return; }
+    this.revealing = true;
+    this.root.classList.add('revealing');
+    // on a phone strip, only the first clause of the subtitle
+    const sub = this.compact ? r.sub.split(' · ')[0] : r.sub;
+    this.revealEl.innerHTML = `${gemSvg(r.kind, r.grade, this.compact ? 34 : 48)}<div class="rt"><b>${r.title}</b><span>${sub}</span></div>`;
+    this.revealEl.classList.remove('show');
+    void this.revealEl.offsetWidth;
+    this.revealEl.classList.add('show');
+    setTimeout(() => this.nextReveal(), 5600);
+  }
+
+  private hallHtml(n: number): string {
+    const R = this.records;
+    if (!R) return '';
+    const rows = R.hall();
+    if (!rows.length) return '';
+    let shown = rows.slice(0, n);
+    const cur = rows.find((r) => r.current);
+    if (cur && cur.rank > n) shown = [...rows.slice(0, n - 1), cur];
+    const day = (t: number) => {
+      const d = new Date(t), today = new Date();
+      return d.toDateString() === today.toDateString() ? 'today' : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    };
+    return `<h3>Hall of Pearls</h3><ol>${shown.map((r, i) => `${i > 0 && r.rank > shown[i - 1].rank + 1 ? '<li class="gap">⋯</li>' : ''}<li class="${r.current ? 'cur' : ''}"><em>${r.rank}</em><b>${fmt(r.score)}</b><span>${roman(r.level + 1)}</span><time>${day(r.at)}</time></li>`).join('')}</ol>`;
+  }
+
+  private boxHtml(px: number, small = false): string {
+    const R = this.records;
+    if (!R) return '';
+    const counts = R.counts();
+    const best = new Map<JewelKind, Grade>();
+    for (const j of R.jewels) best.set(j.kind, Math.max(best.get(j.kind) ?? 0, j.grade) as Grade);
+    const cells = JEWEL_ORDER.map((k) => {
+      const n = counts[k] ?? 0;
+      const info = JEWELS[k];
+      const title = n ? `${info.name} × ${n}: ${info.how}` : info.hidden ? 'A hidden treasure' : `${info.name}: ${info.how}`;
+      return `<div class="slot${n ? ' got' : ''}" title="${title}">${n ? gemSvg(k, best.get(k) ?? 0, px) : settingSvg(!!info.hidden, px)}${n > 1 ? `<sup>${n}</sup>` : ''}</div>`;
+    }).join('');
+    const found = JEWEL_ORDER.filter((k) => counts[k]).length;
+    return `<h3>Jewel box <small>${found} of ${JEWEL_ORDER.length}</small></h3><div class="gems${small ? ' small' : ''}">${cells}</div>`;
+  }
+
+  private jewelRows(js: readonly Jewel[]): string {
+    return js.map((j) => `<div class="jrow">${gemSvg(j.kind, j.grade, 46)}<div><b>${isHidden(j.kind) ? `A hidden treasure: ${JEWELS[j.kind].name}` : gradeLabel(j.kind, j.grade)}</b><span>${j.note}</span></div></div>`).join('');
   }
 
   /** A chain-reaction stage paid out: flash the score, with the bonus tallied over the whole chain. */
@@ -177,8 +319,11 @@ export class Hud {
     el.querySelector(sel)?.addEventListener('click', (e) => { e.stopPropagation(); fn(); });
   }
 
-  showTitle(best: number) {
+  showTitle(best: number, last: RunSummary | null = null) {
     const n = this.unlocked();
+    const R = this.records;
+    const away = R?.welcome.splice(0) ?? [];
+    const lastHtml = last && last.score > 0 ? this.runHtml(last) : '';
     const levels = LEVELS.slice(0, n).map((l, i) => `<button class="lv" data-i="${i}"><em>${roman(i + 1)}</em>${l.name}</button>`).join('');
     this.open(`
       <div class="sigil">◈</div>
@@ -186,7 +331,10 @@ export class Hud {
       <p class="tag">Match three to melt them into light.<br/>Take your time: the strand stirs only after each shot.</p>
       <button class="go primary">Begin</button>
       ${n > 1 ? `<div class="levels">${levels}</div>` : ''}
-      ${best > 0 ? `<p class="best">Best score · ${best.toLocaleString('en-US')}</p>` : ''}
+      ${lastHtml}
+      ${away.length ? `<p class="best">Set in your jewel box since your last visit</p><div class="jewels">${this.jewelRows(away)}</div>` : ''}
+      ${R && R.hall().length ? `<div class="hall">${this.hallHtml(5)}</div>` : best > 0 ? `<p class="best">Best score · ${best.toLocaleString('en-US')}</p>` : ''}
+      ${R ? `<div class="box">${this.boxHtml(30)}</div>` : ''}
       <p class="how">${this.compact ? 'Slide along the dial to aim, lift to shoot · or touch the board · tap the clasp or the next pearl to swap' : 'Drag and release to shoot · tap the clasp or the next pearl to swap'}</p>`, (el) => {
       this.btn(el, '.go', () => { this.close(); this.actions.start(Math.max(0, n - 1)); });
       el.querySelectorAll<HTMLButtonElement>('.lv').forEach((b) => b.addEventListener('click', (e) => {
@@ -205,7 +353,9 @@ export class Hud {
       <div class="row"><label>Aim guide</label>${opt('guide', 'off', 'Off', s.guide === 'off')}${opt('guide', 'subtle', 'Subtle', s.guide === 'subtle')}${opt('guide', 'full', 'Full', s.guide === 'full')}</div>
       <div class="row"><label>Sound</label>${opt('sound', '1', 'On', s.sound)}${opt('sound', '0', 'Off', !s.sound)}</div>
       <button class="go primary">Resume</button>
-      <div class="row2"><button class="restart">Restart level</button><button class="title">Title</button></div>`, (el) => {
+      <div class="row2"><button class="restart">Restart level</button><button class="title">Title</button></div>
+      ${this.records?.hall().length ? `<div class="hall">${this.hallHtml(5)}</div>` : ''}
+      ${this.records ? `<div class="box">${this.boxHtml(28)}</div>` : ''}`, (el) => {
       el.querySelectorAll<HTMLButtonElement>('.opt').forEach((b) => b.addEventListener('click', (e) => {
         e.stopPropagation();
         const k = b.dataset.k!, v = b.dataset.v!;
@@ -216,16 +366,20 @@ export class Hud {
       }));
       this.btn(el, '.go', () => { this.close(); this.actions.resume(); });
       this.btn(el, '.restart', () => { this.close(); this.actions.retry(); });
-      this.btn(el, '.title', () => { this.showTitle(0); });
+      this.btn(el, '.title', () => { const sum = this.actions.abandon(); this.showTitle(0, sum); });
     });
   }
 
-  showWon(sim: Sim, bonus: number, timeBonus: number) {
+  showWon(sim: Sim, bonus: number, timeBonus: number, jewels: Jewel[] = [], levelBefore = 0) {
+    const gotLevel = jewels.some((j) => !isHidden(j.kind));
+    const close = !gotLevel && levelBefore > 0
+      ? `<p class="best">Your best here is ${fmt(levelBefore)} · this time ${fmt(sim.levelScore)}, ${Math.round((100 * sim.levelScore) / levelBefore)}% of it</p>` : '';
     this.open(`
       <div class="sigil">✶</div>
       <h2>Spellbound</h2>
       <p class="tag">${sim.level.name} is bound.</p>
       <div class="final"><div><label>Track unspent</label><b>+${bonus}</b></div><div><label>Thrift</label><b>+${timeBonus}</b></div><div><label>Score</label><b>${sim.score.toLocaleString('en-US')}</b></div></div>
+      ${jewels.length ? `<div class="jewels">${this.jewelRows(jewels)}</div>` : close}
       <p class="stats">Best chain ×${sim.stats.maxCombo} · ${sim.stats.cleared} pearls melted · ${sim.stats.gaps} gap shots</p>
       <button class="go primary">Level ${roman(((sim.levelIdx + 1) % LEVELS.length) + 1)}</button>`, (el) => {
       this.btn(el, '.go', () => { this.close(); this.actions.next(); });
@@ -242,12 +396,30 @@ export class Hud {
     });
   }
 
-  showOver(sim: Sim) {
+  /** What a run came to: framed by what it gained. */
+  private runHtml(sum: RunSummary): string {
+    let h = '';
+    if (sum.newBest) {
+      const rises = sum.rises.slice(-5).map((r) => fmt(r.score)).join(' → ');
+      h += `<p class="best">A new personal best · ${fmt(sum.score)}</p>${sum.rises.length > 1 ? `<p class="stats">Your best over time: ${rises}</p>` : ''}`;
+    } else if (sum.bestBefore > 0) {
+      h += `<p class="best">This run reached ${fmt(sum.score)} · ${Math.round((100 * sum.score) / sum.bestBefore)}% of your best, ${fmt(sum.bestBefore)}</p>`;
+    } else if (sum.score > 0) {
+      h += `<p class="best">Your first run in the Hall of Pearls · ${fmt(sum.score)}</p>`;
+    }
+    if (sum.rank > 1) h += `<p class="stats">${ordinal(sum.rank)} of ${sum.runs} in the Hall of Pearls</p>`;
+    if (sum.jewels.length) h += `<div class="jewels">${this.jewelRows(sum.jewels.slice(-6))}</div>${sum.jewels.length > 6 ? `<p class="stats">and ${sum.jewels.length - 6} more in your jewel box</p>` : ''}`;
+    return h;
+  }
+
+  showOver(sim: Sim, sum: RunSummary | null = null) {
     this.open(`
       <div class="sigil dim">☾</div>
       <h2>The End</h2>
       <p class="tag">The spell is broken at ${sim.level.name}.</p>
       <div class="final"><div><label>Score</label><b>${sim.score.toLocaleString('en-US')}</b></div></div>
+      ${sum ? this.runHtml(sum) : ''}
+      ${this.records?.hall().length ? `<div class="hall">${this.hallHtml(5)}</div>` : ''}
       <button class="go primary">Begin Again</button>`, (el) => {
       this.btn(el, '.go', () => { this.close(); this.actions.newGame(); });
     });

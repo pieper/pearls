@@ -124,3 +124,88 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #1a0508; col
 #hud.compact.portrait .plaque .lvl { font-size: clamp(10px, 1.2vmin + 5px, 14px); }
 #hud.compact.portrait .plaque .name { font-size: clamp(17px, 2vmin + 9px, 26px); margin-top: 1px; }
 #hud.compact.portrait .plaque .score { font-size: clamp(22px, 2.4vmin + 12px, 32px); }
+
+/* ---------------------------------------------------------------- records: the best to beat, the hall, the jewel box */
+#hud .plaque .bar { display: block; width: 72%; height: 3px; margin: 6px auto 3px; border-radius: 2px; background: #ffffff1a; overflow: hidden; }
+#hud .plaque .bar[hidden] { display: none; }
+#hud .plaque .bar b { display: block; height: 100%; width: 0; border-radius: 2px; background: linear-gradient(90deg, #7a4f12, #d8a84d); transition: width 0.8s ease-out; }
+#hud .plaque .row2 { display: flex; flex-direction: column; align-items: center; gap: 5px; }
+#hud .plaque .bt, #hud .plaque .lbest span { font-size: 12px; letter-spacing: 0.1em; color: #d9b27a; font-style: italic; white-space: nowrap; transition: color 0.8s; }
+#hud .plaque .lbest { margin-top: 2px; }
+#hud .plaque .lbest[hidden] { display: none; }
+/* near the best: the bar warms and the words breathe, slowly (anticipation, not alarm) */
+#hud .plaque.near .bar b { background: linear-gradient(90deg, #a8701c, #f0cd7a); }
+#hud .plaque.near .bt, #hud .plaque.a.near .lbest span { color: #f0d49a; animation: nearglow 4s ease-in-out infinite; }
+@keyframes nearglow { 0%, 100% { text-shadow: 0 1px 2px #000, 0 0 0 #0000; } 50% { text-shadow: 0 1px 2px #000, 0 0 9px #e8b85066; } }
+/* past it: gold */
+#hud .plaque.passed .bar b { width: 100% !important; background: linear-gradient(90deg, #d8a84d, #fff0c0, #d8a84d); }
+#hud .plaque.passed .bt, #hud .plaque.a.passed .lbest span { color: #ffeabb; }
+
+/* the hall and the jewel box: desktop, under the cartouches; and in the cards */
+#hud .side { position: absolute; transform: translate(-50%, 0); text-align: center; text-shadow: 0 1px 2px #000;
+  box-sizing: border-box; padding: 9px 6px 8px; border-radius: 12px; background: #16050acc;
+  border: 1px solid #c8973c4d; box-shadow: inset 0 1px 8px #000c, 0 1px 0 #ffe6b010; }
+#hud .side.hall li { font-size: 12px; padding: 1px 6px; grid-template-columns: 1.3em 1fr 2.2em 3.3em; }
+#hud .side.hall li em, #hud .side.hall li span, #hud .side.hall li time { font-size: 10px; }
+#hud .side[hidden] { display: none; }
+#hud h3 { margin: 0 0 6px; font-size: 11px; font-weight: 400; letter-spacing: 0.28em; text-transform: uppercase; color: var(--gold); font-style: italic; }
+#hud h3 small { letter-spacing: 0.1em; text-transform: none; color: #b8925a; margin-left: 6px; }
+#hud .hall ol { list-style: none; margin: 0; padding: 0; }
+#hud .hall li { display: grid; grid-template-columns: 1.6em 1fr 2.6em 3.8em; align-items: baseline; gap: 4px; padding: 2px 8px; border-radius: 7px;
+  font-size: 13px; color: #e9d2b4; font-variant-numeric: lining-nums tabular-nums; transition: background 0.8s, color 0.8s; }
+#hud .hall li em { color: #b8925a; font-size: 11px; text-align: left; }
+#hud .hall li b { font-weight: 400; text-align: right; }
+#hud .hall li span { color: #c8a36a; font-size: 11px; font-style: italic; }
+#hud .hall li time { color: #9c7f5a; font-size: 11px; text-align: right; }
+#hud .hall li.cur { background: #e8c17016; color: #fff3da; box-shadow: inset 0 0 0 1px #e8c17040; }
+#hud .hall li.cur b { font-weight: 700; }
+#hud .hall li.gap { display: block; text-align: center; color: #9c7f5a; padding: 0; line-height: 0.8; }
+#hud .gems { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; }
+#hud .gems .slot { position: relative; line-height: 0; }
+#hud .gems .slot sup { position: absolute; right: -3px; top: -2px; font-size: 10px; line-height: 1; color: #fff3da; background: #3a0a12; border: 1px solid #c8973c88;
+  border-radius: 8px; padding: 1px 4px; }
+#hud .gems .slot.got .gem { filter: drop-shadow(0 1px 2px #000a) drop-shadow(0 0 4px #ffe6b022); }
+#hud .card .hall, #hud .card .box { margin: 14px auto 0; max-width: 256px; }
+#hud .card .hall li { font-size: 14px; }
+#hud .card .jewels { margin: 12px auto 4px; }
+#hud .jrow { display: flex; align-items: center; gap: 12px; text-align: left; margin: 6px auto; max-width: 360px; }
+#hud .jrow b { display: block; font-size: 15px; font-weight: 400; color: #fff3da; font-style: italic; }
+#hud .jrow span { display: block; font-size: 12.5px; color: #d9b27a; margin-top: 2px; }
+#hud .jrow .gem { flex: none; filter: drop-shadow(0 2px 3px #000a); }
+#hud .card { max-height: 94vh; max-height: 94dvh; overflow-y: auto; }
+
+/* a jewel revealed: it fades in, a sheen crosses it once, it fades away. No flash, no bounce. */
+#hud .reveal { position: absolute; transform: translate(-50%, -50%); display: flex; align-items: center; justify-content: center; gap: 12px;
+  opacity: 0; pointer-events: none; text-shadow: 0 1px 2px #000, 0 0 10px #000a; }
+#hud .reveal .gem { flex: none; filter: drop-shadow(0 2px 4px #000c); }
+#hud .reveal .rt { text-align: left; line-height: 1.2; min-width: 0; overflow-wrap: break-word; }
+#hud .reveal .rt b { display: block; font-size: 15px; font-weight: 400; font-style: italic; color: #fff3da; }
+#hud .reveal .rt span { display: block; font-size: 11.5px; color: #d9b27a; margin-top: 3px; }
+#hud .reveal.show { animation: reveal 5.4s ease-in-out forwards; }
+@keyframes reveal { 0% { opacity: 0; } 16% { opacity: 1; } 80% { opacity: 1; } 100% { opacity: 0; } }
+#hud .gem .sheen { transform: rotate(20deg) translateX(-30px); }
+#hud .reveal.show .gem .sheen, #hud .card .jrow .gem .sheen { animation: sheen 2.8s ease-in-out 0.9s 1 both; }
+@keyframes sheen { from { transform: rotate(20deg) translateX(-40px); } to { transform: rotate(20deg) translateX(140px); } }
+#hud .plaque.a { transition: opacity 0.7s ease-in-out; }
+#hud.revealing:not(.side) .plaque.a { opacity: 0; }
+#hud.compact .reveal .rt b { font-size: 13px; }
+#hud.compact .reveal .rt b, #hud.compact .reveal .rt span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#hud.compact .reveal .rt span { font-size: 10.5px; }
+#hud.compact .reveal { gap: 8px; }
+
+/* touch: the best shares a row with the lives; the level's best is one small line */
+#hud.compact .plaque .row2 { flex-direction: row; gap: 8px; }
+#hud.compact .plaque .row2 .lives { order: -1; margin-top: 0; }
+#hud.compact .plaque .bar { height: 2px; margin: 3px auto 2px; }
+#hud.compact .plaque .bt, #hud.compact .plaque .lbest span { font-size: 10.5px; letter-spacing: 0.06em; }
+#hud.compact .plaque .lbest .bar { display: none; }
+#hud.compact.portrait .plaque .lives i { width: 8px; height: 8px; }
+/* phone, portrait: the level's best rides on the "Level" line, so the plaque stays two lines tall */
+#hud.compact.portrait .plaque.a { display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline; column-gap: 8px; }
+#hud.compact.portrait .plaque.a .name { order: 2; flex: 0 0 100%; min-width: 0; }
+#hud.compact.portrait .plaque.a .lbest { order: 1; margin-top: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  #hud .plaque.near .bt, #hud .plaque.a.near .lbest span { animation: none; text-shadow: 0 1px 2px #000, 0 0 6px #e8b85044; }
+  #hud .reveal.show .gem .sheen, #hud .card .jrow .gem .sheen { animation: none; }
+}

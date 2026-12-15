@@ -1,7 +1,10 @@
 // Shared WGSL chunks: frame uniforms, noise, the jewellery-atelier environment, BRDFs, pearl palette.
 // Board space: the unit square [-1,1]^2, y up, viewed straight down (view vector +z).
 
-export const FRAME_FLOATS = 48;
+export const FRAME_FLOATS = 72;
+
+/** The show window's pinlights: how many, and their colours (positions come with each frame). */
+export const PIN_N = 5;
 
 export const FRAME = /* wgsl */ `
 struct Frame {
@@ -17,6 +20,8 @@ struct Frame {
   spellCol: vec4f,
   fx: vec4f,       // seer, stasis, rewind, sealed (0..1 envelopes)
   gauge: vec4f,    // gauge fill 0..1, combo flash, aim angle, ready 0..1
+  pins: array<vec4f, 5>,  // the pinlights along the top of the field: board xyz, w brightness
+  pinK: vec4f,     // x: distance falloff of the pinlights
 };
 @group(0) @binding(0) var<uniform> F: Frame;
 
@@ -91,6 +96,35 @@ fn envColor(d: vec3f, rough: f32) -> vec3f {
 }
 `;
 
+// The show window. Light comes from a row of pinlights along the top of the field and from the dim
+// room, never from the eye: seen from straight above, a light "overhead" would be a headlight that
+// washes the middle of every pearl and every cushion flat.
+export const SHOW = /* wgsl */ `
+const PIN_N = 5;
+const PIN_COL = array<vec3f, 5>(
+  vec3f(1.0, 0.95, 0.88), vec3f(0.96, 0.97, 1.0), vec3f(1.0, 0.97, 0.93), vec3f(0.95, 0.97, 1.0), vec3f(1.0, 0.94, 0.86),
+);
+/** Pinlight k as seen from p: direction to it, and its brightness there (soft distance falloff). */
+fn pinLight(k: i32, p: vec3f) -> vec4f {
+  let pk = F.pins[k];
+  let Lv = pk.xyz - p;
+  return vec4f(normalize(Lv), pk.w / (1.0 + F.pinK.x * dot(Lv, Lv)));
+}
+/** The dim room's light on a surface facing N: warmer and stronger from the top of the field. */
+fn roomLight(N: vec3f) -> vec3f {
+  let k = smoothstep(-0.5, 1.0, N.y * 0.8 + N.z * 0.45);
+  return mix(vec3f(0.05, 0.025, 0.03), vec3f(0.3, 0.25, 0.21), k);
+}
+/** What a pearl reflects: dark straight up (where the eye is), the lit top of the window as a soft
+ *  band low toward the top of the field, the red velvet all round below. */
+fn showEnv(d: vec3f) -> vec3f {
+  var c = mix(vec3f(0.12, 0.012, 0.022), vec3f(0.02, 0.014, 0.014), smoothstep(-0.05, 0.45, d.z));
+  let band = smoothstep(0.05, 0.85, d.y) * (1.0 - smoothstep(0.25, 0.85, d.z));
+  c += vec3f(1.0, 0.93, 0.82) * 0.45 * band;
+  return c;
+}
+`;
+
 export const BRDF = /* wgsl */ `
 fn D_GGX(NdH: f32, a: f32) -> f32 { let a2 = a * a; let d = NdH * NdH * (a2 - 1.0) + 1.0; return a2 / (PI * d * d + 1e-7); }
 fn V_SmithJoint(NdV: f32, NdL: f32, a: f32) -> f32 {
@@ -149,7 +183,7 @@ const PEARL_GLOW = array<vec3f, 6>(
 const PEARL_INK = array<vec3f, 6>(
   vec3f(0.88, 0.86, 0.82),
   vec3f(0.36, 0.08, 0.0),
-  vec3f(0.08, 0.8, 0.24),
+  vec3f(0.3, 0.95, 0.42),
   vec3f(0.2, 0.5, 1.0),
   vec3f(0.9, 0.38, 1.0),
   vec3f(1.0, 0.72, 0.25),
@@ -166,4 +200,4 @@ const FX = /* wgsl */ `
 const FXL: f32 = ${FX_LEVEL};
 `;
 
-export const ALL = FRAME + NOISE + ENV + BRDF + PALETTE + FX;
+export const ALL = FRAME + NOISE + ENV + SHOW + BRDF + PALETTE + FX;

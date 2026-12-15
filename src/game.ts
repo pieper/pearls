@@ -5,6 +5,9 @@ import { Input } from './input';
 import { Renderer, type View } from './render/renderer';
 import { CHARM_INFO, LEVELS } from './sim/levels';
 import { PEARL_D } from './sim/path';
+
+/** The preview pearl at the end of the aim line: a small copy of the one in the clasp. */
+const TIP_R = PEARL_D / 2 * 0.6;
 import { CLASP_R, CHARM_LIFE, DT, Sim, type SimEvent } from './sim/sim';
 import { MELT_DUR } from './render/melt';
 import { spellLevel } from './render/spell';
@@ -14,6 +17,10 @@ import { choose } from './sim/bot';
 import { mulberry32 } from './sim/rng';
 import { touchField } from './render/layout';
 import { SQUARE, type Field } from './sim/tracks';
+import { GRADE_NAMES, Records, fmt, type RecordEvent } from './records';
+import { JEWELS } from './ui/gems';
+import { ordinal } from './ui/hud';
+import { Chimes, type ChimeKind } from './audio/chime';
 
 const PALETTE_CSS = ['#fff4e6', '#ffa41f', '#3fe070', '#6a8cff', '#c27aff', '#7ff0c8'];
 
@@ -32,6 +39,12 @@ function isCompact(): boolean {
 }
 
 const sameField = (a: Field, b: Field) => a.hx === b.hx && a.hy === b.hy;
+
+/** The records' own slot in localStorage, as raw JSON. */
+const recordsKV = {
+  get() { try { const v = localStorage.getItem('pearls.records'); return v ? JSON.parse(v) : undefined; } catch { return undefined; } },
+  set(v: unknown) { try { localStorage.setItem('pearls.records', JSON.stringify(v)); } catch {} },
+};
 
 function safeInsets() {
   const el = document.createElement('div');
@@ -65,6 +78,11 @@ export class Game {
   private ticks = 0;
   private insets = safeInsets();
   readonly compact = isCompact();
+  /** The Hall of Pearls, level bests and the jewel box. */
+  readonly records: Records;
+  readonly chimes = new Chimes();
+  private lastScore = -1;
+  private lastLevelScore = -1;
   private captures: Array<{ scale: number; resolve: (r: CaptureResult) => void }> = [];
   private pendingModal: { at: number; fn: () => void } | null = null;
   /** Debug: view time at which everything stops (a still frame for screenshots). */
@@ -75,11 +93,14 @@ export class Game {
   constructor(private gpu: Gpu, hudRoot: HTMLElement, seed: number) {
     this.settings = store.get<Settings>('pearls.settings', { guide: 'subtle', sound: true });
     this.progress = store.get('pearls.progress', { unlocked: 1, best: 0 });
+    this.records = new Records(recordsKV, this.progress.best);
+    this.chimes.enabled = this.settings.sound;
     resizeGpu(gpu);
     this.sim = new Sim({ seed, field: this.compact ? touchField(gpu.width, gpu.height, gpu.dpr, this.insets) : undefined });
     this.renderer = new Renderer(gpu);
     this.hud = new Hud(hudRoot, {
-      start: (lv) => { this.sim.newGame(lv); this.paused = false; },
+      start: (lv) => this.begin(lv),
+      abandon: () => this.records.endRun(),
       resume: () => { this.paused = false; },
       retry: () => {
         if (this.sim.phase === 'lost') this.sim.retry();
@@ -87,9 +108,10 @@ export class Game {
         this.paused = false;
       },
       next: () => { this.sim.nextLevel(); this.paused = false; },
-      newGame: () => { this.sim.newGame(0); this.paused = false; },
-      settings: (s) => { this.settings = s; store.set('pearls.settings', s); },
+      newGame: () => this.begin(0),
+      settings: (s) => { this.settings = s; this.chimes.enabled = s.sound; store.set('pearls.settings', s); },
     }, this.settings, () => Math.min(LEVELS.length, this.progress.unlocked));
+    this.hud.records = this.records;
     this.input = new Input(gpu.canvas, () => this.renderer.layout, {
       aim: (a) => this.sim.setAim(a),
       getAim: () => this.sim.aim,
@@ -102,6 +124,41 @@ export class Game {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && !this.keepAliveHidden && !this.paused && !this.hud.modalOpen) { this.paused = true; this.hud.showPause(); }
     });
+  }
+
+  /** A new game from this level: a new run in the records. */
+  begin(level: number) {
+    this.hud.close();
+    this.records.startRun(level);
+    this.sim.newGame(level);
+    this.lastScore = this.lastLevelScore = -1;
+    this.paused = false;
+  }
+
+  /** Moments the records made: a chime, and a jewel or a word beside the score. The best of them sounds. */
+  private onRecords(ev: RecordEvent[]) {
+    if (!ev.length) return;
+    const order: ChimeKind[] = ['hidden', 'best', 'cut', 'levelPassed', 'rank'];
+    let chime: ChimeKind | null = null;
+    const want = (k: ChimeKind) => { if (chime === null || order.indexOf(k) < order.indexOf(chime)) chime = k; };
+    for (const e of ev) {
+      if (e.type === 'best') {
+        want('best');
+        this.hud.reveal('diamond', 0, 'A new personal best', `past ${fmt(e.previous)} · the further you go, the finer its cut`);
+      } else if (e.type === 'cut') {
+        want('cut');
+        this.hud.reveal('diamond', e.grade, `Now a ${GRADE_NAMES[e.grade]} diamond`, `${Math.round(e.margin * 100)}% past your old best`);
+      } else if (e.type === 'rank') {
+        want('rank');
+        this.hud.notice(`${ordinal(e.rank)} in the hall`);
+      } else if (e.type === 'levelPassed') {
+        want('levelPassed');
+      } else if (e.type === 'jewel') {
+        want('hidden');
+        this.hud.reveal(e.jewel.kind, e.jewel.grade, JEWELS[e.jewel.kind].name, `a hidden treasure · ${e.jewel.note}`);
+      }
+    }
+    if (chime) this.chimes.play(chime);
   }
 
   private layout() {
@@ -166,6 +223,12 @@ export class Game {
     this.renderer.render(sim, v, () => this.onSubmitted());
     this.hud.update(sim);
     this.hud.dial(this.input.dialing, sim.aim);
+    if (sim.score !== this.lastScore || sim.levelScore !== this.lastLevelScore) {
+      this.lastScore = sim.score;
+      this.lastLevelScore = sim.levelScore;
+      this.onRecords(this.records.score(sim.score, sim.levelIdx, sim.levelScore));
+    }
+    this.hud.progress(sim);
     this.cpuMs += (performance.now() - t0 - this.cpuMs) * 0.05;
   }
 
@@ -196,10 +259,22 @@ export class Game {
     const touch = this.input.pointerType !== 'mouse';
     if (touch && !this.input.aiming && !seer) return null;
     const hit = sim.probe(sim.aim);
-    const x0 = Math.cos(sim.aim) * CLASP_R * 1.15, y0 = Math.sin(sim.aim) * CLASP_R * 1.15;
-    const far = hit ? hit.dist : 1.5;
-    const strength = mode === 'full' ? 1 : 0.55;
-    const g: NonNullable<View['guide']> = { x0, y0, x1: Math.cos(sim.aim) * far, y1: Math.sin(sim.aim) * far, strength };
+    const dx = Math.cos(sim.aim), dy = Math.sin(sim.aim);
+    const x0 = dx * CLASP_R * 1.15, y0 = dy * CLASP_R * 1.15;
+    let far = hit ? hit.dist : 1.5;
+    let tip: { x: number; y: number; r: number } | undefined;
+    if (hit) {
+      // the preview: a small pearl where one flying this line would first touch the pearl it hits
+      const p = sim.strands[hit.strand].pearls[hit.index];
+      const along = p.x * dx + p.y * dy;
+      const off2 = p.x * p.x + p.y * p.y - along * along;
+      const touch = PEARL_D / 2 + TIP_R, full = PEARL_D * 0.98;
+      far = off2 < touch * touch ? along - Math.sqrt(touch * touch - off2)
+        : off2 < full * full ? along - Math.sqrt(full * full - off2) : hit.dist;
+      tip = { x: dx * far, y: dy * far, r: TIP_R };
+    }
+    const strength = mode === 'full' ? 1 : 0.7;
+    const g: NonNullable<View['guide']> = { x0, y0, x1: dx * far, y1: dy * far, strength, tip };
     if (hit && (mode === 'full')) {
       const st = sim.strands[hit.strand];
       const p = st.pearls[hit.index];
@@ -219,6 +294,7 @@ export class Game {
     this.onEvent?.(e);
     switch (e.type) {
       case 'levelStart':
+        this.records.startLevel(e.level);
         this.hud.announce(LEVELS[e.level].name, `Level ${roman(e.level + 1)}`);
         this.renderer.melt.clear();
         this.view.ripples = [];
@@ -236,6 +312,7 @@ export class Game {
         const text = e.combo > 1 ? `×${e.combo}  +${e.score}` : `+${e.score}`;
         this.hud.float(L, e.x, e.y, text, PALETTE_CSS[e.pearls[0]?.color ?? 0], e.combo > 1);
         if (e.combo > 1) { this.view.comboFlash = 1; this.hud.bonus(e.score, e.combo); }
+        this.onRecords(this.records.chain(e.combo, sim.levelIdx));
         break;
       }
       case 'gap':
@@ -261,7 +338,17 @@ export class Game {
         this.progress.unlocked = Math.max(this.progress.unlocked, Math.min(LEVELS.length, sim.levelIdx + 2));
         this.progress.best = Math.max(this.progress.best, sim.score);
         store.set('pearls.progress', this.progress);
-        this.pendingModal = { at: this.view.t + 2.0, fn: () => this.hud.showWon(sim, e.bonus, e.timeBonus) };
+        {
+          const levelBefore = this.records.levelBest;
+          const got = this.records.levelWon(sim.levelIdx, sim.levelScore, {
+            firstTry: sim.attempt === 0, thrift: e.timeBonus, gaps: sim.stats.gaps, last: sim.levelIdx === LEVELS.length - 1, name: sim.level.name,
+          });
+          const jewels = got.flatMap((g) => (g.type === 'jewel' ? [g.jewel] : []));
+          this.pendingModal = {
+            at: this.view.t + 2.0,
+            fn: () => { this.hud.showWon(sim, e.bonus, e.timeBonus, jewels, levelBefore); if (jewels.length) this.chimes.play(jewels.some((j) => j.kind !== 'pearl' && JEWELS[j.kind].hidden) ? 'hidden' : 'jewel'); },
+          };
+        }
         break;
       case 'lifeLost':
         if (e.lives > 0) this.pendingModal = { at: this.view.t + 0.6, fn: () => this.hud.showLost(sim) };
@@ -269,7 +356,10 @@ export class Game {
       case 'gameOver':
         this.progress.best = Math.max(this.progress.best, sim.score);
         store.set('pearls.progress', this.progress);
-        this.pendingModal = { at: this.view.t + 0.6, fn: () => this.hud.showOver(sim) };
+        {
+          const sum = this.records.endRun();
+          this.pendingModal = { at: this.view.t + 0.6, fn: () => { this.hud.showOver(sim, sum); if (sum?.newBest) this.chimes.play('best'); } };
+        }
         break;
       case 'extraLife':
         this.hud.float(L, 0, 0.25, 'An extra pearl', '#fff1d6', true);

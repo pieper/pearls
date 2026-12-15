@@ -1,5 +1,5 @@
 // Pearls as sphere impostors: an analytic sphere per instanced quad, rotated by each pearl's rolling
-// quaternion so nacre features roll with it. Layers: a wrap-lit translucent body, thin-film nacre
+// quaternion so its pattern and nacre roll with it as it travels. Layers: a wrap-lit translucent body, thin-film nacre
 // interference (three wavelengths), the luster reflection of the atelier, an iridescent orient at the
 // rim, faint growth rings, a breathing inner glow and, for charm pearls, a Latin spell sigil.
 // Writes depth so the force ribbon can weave in front of and behind them. Also draws soft shadows.
@@ -13,6 +13,7 @@ export const MAX_PEARLS = 768;
 export const FLAG_CLIP = 1;     // clip against tunnel covers
 export const FLAG_GHOST = 2;    // aim preview ghost
 export const FLAG_AMMO = 4;     // the pearl held in the clasp
+export const FLAG_PREVIEW = 8;  // the small pearl where the aim line meets the strand
 
 const COMMON = ALL + /* wgsl */ `
 struct Inst { p: vec4f, q: vec4f, a: vec4f, e: vec4f };
@@ -82,7 +83,7 @@ fn sigil(kind: i32, p: vec2f) -> f32 {
   return min(abs(r * sin(k)) + max(r - 0.48, 0.0) * 2.0, abs(r - 0.12));
 }
 
-// --- colour patterns, so every colour can be told at a glance (uv: the facing hemisphere, unit radius)
+// --- colour patterns, so every colour can be told at a glance (uv: a hemisphere of the pearl, unit radius)
 fn bandMask(r: f32, r0: f32, r1: f32, aa: f32) -> f32 { return smoothstep(r0 - aa, r0 + aa, r) * (1.0 - smoothstep(r1 - aa, r1 + aa, r)); }
 fn pearlPattern(ci: u32, uv: vec2f, aa: f32) -> f32 {
   let r = length(uv);
@@ -90,11 +91,11 @@ fn pearlPattern(ci: u32, uv: vec2f, aa: f32) -> f32 {
   if (ci == 1u) {          // Topaz: rings, like a circled pearl
     return bandMask(r, 0.24, 0.38, aa) + bandMask(r, 0.62, 0.76, aa);
   }
-  if (ci == 2u) {          // Emerald: a dot at the heart and six around it
-    var d = r - 0.17;
+  if (ci == 2u) {          // Emerald: a dot at the heart and six around it (fourteen dots all round)
+    var d = r - 0.2;
     for (var k = 0; k < 6; k++) {
       let ang = f32(k) * TAU / 6.0;
-      d = min(d, length(uv - vec2f(cos(ang), sin(ang)) * 0.6) - 0.15);
+      d = min(d, length(uv - vec2f(cos(ang), sin(ang)) * 0.6) - 0.18);
     }
     return 1.0 - smoothstep(-aa, aa, d);
   }
@@ -126,6 +127,10 @@ fn pearlPattern(ci: u32, uv: vec2f, aa: f32) -> f32 {
   return 0.0;
 }
 
+// Each pinlight's spot on a unit sphere (the row along the top of the field, left to right; the
+// middle one is the brightest and largest). Spots stay small and apart so each reads on its own.
+const PIN_SIZE = array<f32, 5>(0.042, 0.052, 0.06, 0.05, 0.04);
+
 struct FOut { @location(0) color: vec4f, @builtin(frag_depth) depth: f32 };
 
 @fragment fn fs(i: VOut) -> FOut {
@@ -155,6 +160,7 @@ struct FOut { @location(0) color: vec4f, @builtin(frag_depth) depth: f32 };
       aura += vec3f(1.0, 0.85, 0.5) * 0.45 * pulse * exp(-k * 3.0) * (1.0 - k) * min(1.0, i.e.y * 4.0);
     }
     if (hasFlag(flags, 2u)) { aura *= 0.0; }
+    if (hasFlag(flags, 8u)) { aura *= 0.5; }
     o.color = vec4f(aura * alpha, 0.0);
     o.depth = 1.0;
     return o;
@@ -167,13 +173,16 @@ struct FOut { @location(0) color: vec4f, @builtin(frag_depth) depth: f32 };
   let No = qrot(vec4f(-i.q.xyz, i.q.w), N);
   var body = PEARL_BODY[ci];
   let over = PEARL_OVERTONE[ci];
-  // the colour's pattern, facing the viewer and wrapped onto the sphere
-  let seed0 = i.e.z;
-  let pr = seed0 * TAU + F.time.x * 0.03;
-  let uvS = select(vec2f(0.0), lp / max(r, 1e-4) * acos(clamp(NdV, 0.0, 1.0)) / (PI * 0.5), r > 1e-4);
-  let uvR = mat2x2f(cos(pr), sin(pr), -sin(pr), cos(pr)) * uvS;
+  // the colour's pattern is painted on the pearl itself, so it rolls with it along the track: the
+  // design is centred on each pole of the pearl (mirrored on the far one) and seen face on whenever
+  // a pole turns toward you. (uv: the hemisphere around the nearer pole, unit radius at the equator)
+  let pxy = length(No.xy);
+  let fromPole = acos(clamp(abs(No.z), 0.0, 1.0)) / (PI * 0.5);
+  let uvO = select(vec2f(0.0), No.xy / max(pxy, 1e-5) * fromPole, pxy > 1e-5);
+  // toward the rim a pixel spans more of the surface
+  let aaP = aaW * 1.6 / max(NdV, 0.2);
   let patK = select(1.0, 0.45, i.a.y > 0.5);
-  let pat = pearlPattern(ci, uvR, aaW * 1.6) * patK;
+  let pat = pearlPattern(ci, uvO, aaP) * patK;
   body = mix(body, PEARL_INK[ci], pat * 0.8);
   // how much of a jewel this is: the coloured ones keep their hue through the luster; white and black stay pearls
   let bmax = max(body.r, max(body.g, body.b));
@@ -188,50 +197,55 @@ struct FOut { @location(0) color: vec4f, @builtin(frag_depth) depth: f32 };
   let opd = 2.0 * 1.53 * thick * cosT;
   let film = 0.5 + 0.5 * cos(TAU * opd / vec3f(640.0, 535.0, 455.0));
 
-  // body: soft translucent wrap lighting
-  var lit = vec3f(0.0);
-  let Lk = normalize(F.key.xyz); let Lf = normalize(F.fill.xyz);
-  let wk = max((dot(N, Lk) + 0.45) / 1.45, 0.0);
-  let wf = max((dot(N, Lf) + 0.45) / 1.45, 0.0);
-  lit += F.keyCol.rgb * F.key.w * wk + F.fillCol.rgb * F.fill.w * wf;
+  // --- light. The window's pinlights hang in a row along the top of the field, so every pearl is lit
+  // from above and shades away below it: that gives the depth. Nothing shines from the eye, so the
+  // middle of a pearl keeps its true colour and pattern, and the pinlights' points stand out against it.
+  let pos = vec3f(i.p.xy, i.p.z);
+  var lit = roomLight(N) * 0.55;
+  var pinL: array<vec4f, 5>;
+  for (var k = 0; k < PIN_N; k++) {
+    let pl = pinLight(k, pos);
+    pinL[k] = pl;
+    lit += PIN_COL[k] * pl.w * max((dot(N, pl.xyz) + 0.3) / 1.3, 0.0);
+  }
+  // the spell light wanders the board, faintly violet
   let sp = vec3f(F.spell.xy - i.p.xy, F.spell.z - i.p.z);
   let Ls = normalize(sp);
   let spI = F.spell.w / (1.0 + dot(sp, sp) * 6.0);
-  lit += F.spellCol.rgb * spI * max((dot(N, Ls) + 0.4) / 1.4, 0.0);
-  lit += envColor(N, 0.95) * 1.4;
-  var c = body * lit * 0.3;
+  lit += F.spellCol.rgb * spI * 0.5 * max((dot(N, Ls) + 0.4) / 1.4, 0.0);
+  // (kept below the tone curve's shoulder, so the hue stays true: no washing toward yellow or white)
+  var c = body * lit * 0.2;
   // limb: the body dims toward the rim where the light skims the nacre
-  c *= 0.72 + 0.28 * pow(NdV, 0.6);
+  c *= 0.78 + 0.22 * pow(NdV, 0.6);
   // overtone: a translucent tint that rises toward the rim
-  c *= mix(vec3f(1.0), over, 0.55 * pow(1.0 - NdV, 1.3));
+  c *= mix(vec3f(1.0), over, 0.45 * pow(1.0 - NdV, 1.3));
   // growth rings: faint circles in the nacre
   let rings = sin(No.z * 34.0 + fbm3(No * 4.0 + seed) * 6.0);
   c *= 1.0 + 0.04 * rings;
 
-  // luster: the sharp reflection of the atelier, tinted by the film
+  // luster: the window reflected. Dark straight up (the eye), the lit top of the window as a soft
+  // band toward the upper rim, red velvet below
   let Rv = reflect(-V, N);
-  // nacre is a stack of platelets: its luster is far stronger than a single interface's 4 %
-  let fres = mix(0.11, 0.035, jewel) + mix(0.89, 0.55, jewel) * pow(1.0 - NdV, 4.0);
+  let fres = mix(0.1, 0.04, jewel) + mix(0.8, 0.5, jewel) * pow(1.0 - NdV, 4.0);
   let irid = mix(vec3f(1.0), film * 1.7, mix(0.4, 0.12, jewel));
   // coloured pearls have coloured luster: the broad reflection takes the body's hue
   let hue = body / max(max(body.r, body.g), max(body.b, 0.06));
-  let tint = mix(vec3f(1.0), hue, mix(0.6, 1.0, jewel));
-  c += envColor(Rv, 0.06) * fres * irid * mix(vec3f(1.0), hue, mix(0.25, 0.88, jewel));
-  c += envColor(Rv, 0.32) * fres * irid * tint * mix(0.3, 0.6, dot(body, vec3f(0.33)));
-  // a jewel holds light inside: a deep glow of its own hue through the middle
-  c += body * hue * jewel * (0.07 + 0.025 * throb) * pow(NdV, 1.5);
-  c += specGGX(N, V, Lk, vec3f(0.1), 0.09) * F.keyCol.rgb * F.key.w * irid * 1.8;
-  c += specGGX(N, V, Lk, vec3f(0.1), 0.3) * F.keyCol.rgb * F.key.w * irid * 0.8;
-  c += specGGX(N, V, Ls, vec3f(0.1), 0.16) * F.spellCol.rgb * spI * irid;
+  c += showEnv(Rv) * fres * irid * mix(vec3f(1.0), hue, mix(0.2, 0.7, jewel));
+  c += specGGX(N, V, Ls, vec3f(0.1), 0.16) * F.spellCol.rgb * spI * irid * 0.5;
+  // the inner light, true to the pearl's own colour: the jewels glow in their hue, pattern and all;
+  // the white pearl warm, the black opal its green fire. Steady through the middle (breathing a
+  // little), and gathered low in the stone, where the light from the top of the window comes out.
+  let gcol = mix(glowC, hue, jewel);
+  let cz = lp - vec2f(0.0, -0.45);
+  let caus = exp(-dot(cz, cz) * 4.0);
+  c += gcol * ((0.05 + 0.03 * throb) * pow(NdV, 1.4) + mix(0.045, 0.14, jewel) * caus);
   // orient: iridescence glowing under the surface
-  c += film * over * pow(1.0 - NdV, 1.4) * mix(0.16, 0.08, jewel) * (0.7 + 0.3 * throb);
-  c += film * mix(0.035, 0.015, jewel) * (0.5 + 0.5 * sin(F.time.x * 0.7 + seed * 20.0));
+  c += film * over * pow(1.0 - NdV, 1.4) * mix(0.12, 0.06, jewel) * (0.7 + 0.3 * throb);
+  c += film * mix(0.03, 0.012, jewel) * (0.5 + 0.5 * sin(F.time.x * 0.7 + seed * 20.0));
   // the black pearl's gold flecks catch the light
   if (ci == 5u) { c += PEARL_INK[5] * pat * (0.1 + 0.08 * sin(F.time.x * 2.0 + seed * 30.0)); }
-
-  // the inner light: breathing, flaring with glow
-  c += glowC * (0.025 + 0.035 * throb) * (0.3 + 0.7 * NdV);
-  c += glowC * i.a.z * (0.5 + 0.5 * NdV) * 1.4;
+  // a flare of inner light (melting, combos) and the insert ripple
+  c += gcol * i.a.z * (0.5 + 0.5 * NdV) * 1.4;
   c += vec3f(1.0, 0.95, 0.85) * i.e.w * 0.25 * (1.0 - NdV);
 
   // charm sigil, engraved in light
@@ -250,6 +264,18 @@ struct FOut { @location(0) color: vec4f, @builtin(frag_depth) depth: f32 };
   // one notch richer: the jewels' colour pushed away from grey
   let lum = dot(c, vec3f(0.2126, 0.7152, 0.0722));
   c = max(mix(vec3f(lum), c, 1.0 + 0.22 * jewel), vec3f(0.0));
+  // the pinlights: a crisp white point each where the surface faces halfway between the light and the
+  // eye, with only a narrow ring of the nacre's colour, so the points stay apart and distinct
+  let px1 = 1.0 / max(pxR, 1.0);
+  for (var k = 0; k < PIN_N; k++) {
+    let pl = pinL[k];
+    let H = normalize(pl.xyz + V);
+    let d = length(N - H);
+    let rad = max(PIN_SIZE[k], 1.1 * px1);
+    let core = 1.0 - smoothstep(rad - px1, rad + px1, d);
+    let halo = exp(-(d * d) / (rad * rad * 4.0));
+    c += PIN_COL[k] * pl.w * (core * 4.0 + halo * 0.25 * irid);
+  }
   if (hasFlag(flags, 2u)) { c = mix(c, glowC * 0.4, 0.5); }
   let a = edge * alpha;
   o.color = vec4f(c * a, a);
@@ -276,7 +302,7 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) lp: vec2f, @location(1
     let cov = textureLoad(boardMat, vec2i(i.pos.xy), 0).z;
     if (cov > 0.5) { discard; }
   }
-  if (hasFlag(i.a.w, 2u)) { discard; }
+  if (hasFlag(i.a.w, 2u) || hasFlag(i.a.w, 8u)) { discard; }
   let soft = 0.55 + i.p.z / i.p.w * 1.6;
   let d = length(i.lp) / soft;
   let a = 0.72 * exp(-d * d * 1.6) * i.e.x;

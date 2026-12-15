@@ -433,7 +433,17 @@ fn shadePoint(kind: i32, N: vec3f, L: vec3f, col: vec3f, alb: vec3f, rough: f32,
   let rough = M.x; let sheen = M.y; let cav = M.w;
   let V = vec3f(0.0, 0.0, 1.0);
   var c = vec3f(0.0);
-  c += shadePoint(kind, N, normalize(F.key.xyz), F.keyCol.rgb * F.key.w, alb, rough, coat, sheen);
+  // the show window's pinlights along the top of the field: the cushions' upper slopes catch them and
+  // the lower ones fall into shade, and the light thins toward the bottom of the box. Then a faint
+  // bounce from below.
+  // (on the gilt, a moulding facing up the field would gather all five reflections into one glaring
+  // band, so the pinlights touch the metal more lightly)
+  let bp = vec3f(b, 0.0);
+  let onMetal = select(1.0, 0.35, kind == 2);
+  for (var k = 0; k < PIN_N; k++) {
+    let pl = pinLight(k, bp);
+    c += shadePoint(kind, N, pl.xyz, PIN_COL[k] * pl.w * onMetal, alb, rough, coat, sheen);
+  }
   c += shadePoint(kind, N, normalize(F.fill.xyz), F.fillCol.rgb * F.fill.w, alb, rough, coat, sheen);
   // the wandering spell light
   let sp = vec3f(F.spell.xy - b, F.spell.z);
@@ -452,7 +462,8 @@ fn shadePoint(kind: i32, N: vec3f, L: vec3f, col: vec3f, alb: vec3f, rough: f32,
   if (kind == 2) {
     c += envColor(Rv, rough) * F_Schlick(alb, N.z) * 0.9;
   } else if (kind == 0) {
-    c += alb * envColor(N, 0.9) * 0.6;
+    // the velvet's ambient is the dim room, stronger from the top of the field (never from the eye)
+    c += alb * roomLight(N) * 0.55;
   } else {
     c += alb * envColor(N, 0.95) * 0.5;
     let fr = 0.04 + 0.96 * pow(1.0 - N.z, 5.0);

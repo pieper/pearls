@@ -2,7 +2,7 @@
 //   vortex  — the goal: a violet abyss (le gouffre) with a gilt mouth, swirling faster with danger
 //   shell   — the source: a gilded scallop (coquille Saint-Jacques) the pearls emerge from
 //   clasp   — the claw setting that holds your pearl, ringed by the spell gauge (liquid light)
-//   guide   — the aim line, a dotted thread of light (brighter with Second Sight)
+//   guide   — the aim line, a thread of light with drifting beads (brighter with Second Sight)
 //   burst   — an expanding ring of light (inserts, spells, seals)
 //   comet   — a travelling glow (end-of-level sweep)
 //   trail   — the light a shot leaves behind it
@@ -187,16 +187,19 @@ fn clasp(i: VOut) -> vec4f {
 fn guide(i: VOut) -> vec4f {
   let len = length(i.b.xy - i.a.xy);
   let x = i.lp.x; let y = i.lp.y;
-  let w = i.a.z;
+  let w = i.a.z;           // the quad's half-width
   let seer = i.b.z;
   let strength = i.b.w;
   let ci = u32(i.c.x + 0.5) % 6u;
-  let col = mix(PEARL_GLOW[ci], vec3f(1.0, 0.9, 0.7), 0.5);
-  let fade = smoothstep(0.0, 0.08, x) * (1.0 - smoothstep(len - 0.04, len, x));
-  let dots = pow(max(0.5 + 0.5 * cos(x * TAU / 0.045 - F.time.x * 6.0), 0.0), 6.0);
-  let core = exp(-(y * y) / (w * w * 0.08));
-  let line = mix(dots, 0.6 + 0.4 * dots, seer) * core * fade;
-  return vec4f(col * line * (0.25 + 0.75 * seer) * strength, 0.0);
+  let col = mix(PEARL_GLOW[ci], vec3f(1.0, 0.9, 0.7), 0.45);
+  let fade = smoothstep(0.0, 0.06, x) * (1.0 - smoothstep(len - 0.02, len, x));
+  // a steady thread, with round beads of light drifting slowly out along it
+  let thread = exp(-(y * y) / (w * w * 0.045));
+  let P = 0.075;
+  let dx = (fract((x - F.time.x * 0.045) / P) - 0.5) * P;
+  let bead = exp(-(dx * dx + y * y) / (w * w * 0.085));
+  let line = (0.6 * thread + 0.8 * bead) * fade;
+  return vec4f(col * line * (0.55 + 0.45 * seer) * strength, 0.0);
 }
 
 fn burst(i: VOut) -> vec4f {

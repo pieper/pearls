@@ -26,7 +26,7 @@ async function boot() {
   const game = new Game(gpu, document.getElementById('hud')!, seed);
   game.keepAliveHidden = DEBUG;
   game.start();
-  if (params.has('level')) { game.hud.close(); game.sim.newGame(Number(params.get('level')) | 0); game.paused = false; }
+  if (params.has('level')) game.begin(Number(params.get('level')) | 0);
   if (DEBUG) installDebug(game.debugHooks(), { game, sim: game.sim, gpu });
   return game;
 }

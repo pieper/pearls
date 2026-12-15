@@ -11,7 +11,7 @@ import { NEXT_AT, NEXT_R, computeLayout, type Insets, type Layout } from './layo
 import type { Field } from '../sim/tracks';
 import { MagicFx } from './magic';
 import { Melt } from './melt';
-import { FLAG_AMMO, FLAG_CLIP, FLAG_GHOST, Pearls } from './pearls';
+import { FLAG_AMMO, FLAG_CLIP, FLAG_GHOST, FLAG_PREVIEW, Pearls } from './pearls';
 import { Post } from './post';
 import { ComboFx } from './spell';
 import { FRAME_FLOATS, FX_LEVEL } from './wgsl';
@@ -24,13 +24,23 @@ export interface Burst { x: number; y: number; t0: number; dur: number; size: nu
 export interface Ripple { strand: number; id: number; t0: number }
 
 /** Transient visual state the game keeps alongside the simulation. */
+/** The pinlights: x (times the field's half-width), height above the field's top edge, height above
+ *  the board, brightness. Spread wide so each leaves its own distinct point on a pearl. */
+const PINS: [number, number, number, number][] = [
+  [-3.4, 2.1, 0.95, 0.85],
+  [-1.4, 1.8, 1.25, 0.95],
+  [0.02, 1.45, 1.4, 1.0],
+  [1.42, 1.85, 1.2, 0.9],
+  [3.4, 2.05, 0.95, 0.8],
+];
+
 export interface View {
   t: number;
   throb: number;
   intro: number;
   bursts: Burst[];
   ripples: Ripple[];
-  guide: { x0: number; y0: number; x1: number; y1: number; strength: number; ghost?: { x: number; y: number } } | null;
+  guide: { x0: number; y0: number; x1: number; y1: number; strength: number; ghost?: { x: number; y: number }; tip?: { x: number; y: number; r: number } } | null;
   ammoSpin: number;
   comboFlash: number;
 }
@@ -98,14 +108,21 @@ export class Renderer {
     f.set([L.W, L.H, 1 / L.W, 1 / L.H], 4);
     f.set([L.cx, L.cy, L.k, PEARL_R], 8);
     f.set([t, v.throb, sim.danger(), v.intro], 12);
-    // key: a north-light window high to the upper left, swaying slightly as if through moving leaves
-    const kw = 0.12 * Math.sin(t * 0.21) + 0.05 * Math.sin(t * 0.53);
-    const kx = -0.45 * Math.cos(kw) - 0.55 * Math.sin(kw), ky = 0.55 * Math.cos(kw) - 0.45 * Math.sin(kw);
-    const kn = Math.hypot(kx, ky, 0.72);
-    f.set([kx / kn, ky / kn, 0.72 / kn, 2.4], 16);
-    f.set([1.0, 0.88, 0.74, 1], 20);
-    f.set([0.62 / 0.88, -0.42 / 0.88, 0.45 / 0.88, 0.55], 24);
-    f.set([0.62, 0.72, 1.0, 1], 28);
+    // the show window: a row of pinlights along the top of the field, high up, the middle one brightest.
+    // Nothing sways: a highlight moves only when its pearl does. The key (shadows, gilt, the melt) leans
+    // from the middle of the row; the fill is a faint bounce from the bottom of the window.
+    const fx0 = L.field.hx, top = L.field.hy;
+    for (let k = 0; k < PINS.length; k++) {
+      const [x, dy, z, w] = PINS[k];
+      f.set([x * fx0, top + dy, z, w], 48 + k * 4);
+    }
+    f.set([0.08 / (top * top), 0, 0, 0], 68);
+    const kx = -0.12, ky = top + 0.55, kz = 1.45, kn = Math.hypot(kx, ky, kz);
+    f.set([kx / kn, ky / kn, kz / kn, 2.4], 16);
+    f.set([1.0, 0.95, 0.88, 1], 20);
+    const fn = Math.hypot(0.3, 0.75, 0.6);
+    f.set([0.3 / fn, -0.75 / fn, 0.6 / fn, 0.22], 24);
+    f.set([0.85, 0.75, 0.8, 1], 28);
     // the spell light circles the board, breathing
     const sa = t * 0.31;
     f.set([0.72 * Math.cos(sa), 0.72 * Math.sin(sa), 0.3, 0.5 + 0.45 * v.throb], 32);
@@ -178,6 +195,8 @@ export class Renderer {
     P.push(0, 0, R * 0.3, R * 0.98 * (0.6 + 0.4 * ready), qa.map((x) => x / ql), sim.ammo[0], 0, 0.02 * v.throb, FLAG_AMMO, 1, 1, 0.37, 0);
     // (half again as big as it was, and set just outside the gauge ring)
     P.push(-Math.cos(a) * NEXT_AT, -Math.sin(a) * NEXT_AT, R * 0.2, NEXT_R, [0, 0, 0, 1], sim.ammo[1], 0, 0.05, 0, 1, 1, 0.71, 0);
+    // where the aim line meets the strand: a small copy of the pearl in the clasp, turned the same way
+    if (v.guide?.tip) P.push(v.guide.tip.x, v.guide.tip.y, R * 0.3, v.guide.tip.r, qa.map((x) => x / ql), sim.ammo[0], 0, 0.03, FLAG_PREVIEW, 1, 1, 0.37, 0);
     if (v.guide?.ghost) P.push(v.guide.ghost.x, v.guide.ghost.y, R * 0.2, R * 0.9, [0, 0, 0, 1], sim.ammo[0], 0, 0.4, FLAG_GHOST, 0.45, 1, 0.5, 0);
 
     const X = this.fixtures;
@@ -201,7 +220,7 @@ export class Renderer {
       X.push(FX.trail, sh.x - dx * len, sh.y - dy * len, R * 0.55, [sh.x - dx * R * 0.4, sh.y - dy * R * 0.4, 1, 0], [sh.color, 0, 0, 0]);
     }
     X.push(FX.clasp, 0, 0, R * 2.9, [sim.aim, Math.min(1, sim.gauge / sim.level.quota), sim.sealed ? 1 : 0, ready]);
-    if (v.guide) X.push(FX.guide, v.guide.x0, v.guide.y0, R * 0.35, [v.guide.x1, v.guide.y1, sim.effects.seer > 0 ? 1 : 0, v.guide.strength], [sim.ammo[0], 0, 0, 0]);
+    if (v.guide) X.push(FX.guide, v.guide.x0, v.guide.y0, R * 0.7, [v.guide.x1, v.guide.y1, sim.effects.seer > 0 ? 1 : 0, v.guide.strength], [sim.ammo[0], 0, 0, 0]);
     for (const b of v.bursts) {
       const k = (v.t - b.t0) / b.dur;
       if (k < 0 || k > 1) continue;

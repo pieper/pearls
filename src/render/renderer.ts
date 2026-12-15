@@ -7,13 +7,14 @@ import { PEARL_R } from '../sim/path';
 import { CHARM_LIFE, type Sim } from '../sim/sim';
 import { Board } from './board';
 import { Fixtures, FX } from './fixtures';
-import { computeLayout, type Insets, type Layout } from './layout';
+import { NEXT_AT, NEXT_R, computeLayout, type Insets, type Layout } from './layout';
+import type { Field } from '../sim/tracks';
 import { MagicFx } from './magic';
 import { Melt } from './melt';
 import { FLAG_AMMO, FLAG_CLIP, FLAG_GHOST, Pearls } from './pearls';
 import { Post } from './post';
 import { ComboFx } from './spell';
-import { FRAME_FLOATS } from './wgsl';
+import { FRAME_FLOATS, FX_LEVEL } from './wgsl';
 
 const HDR: GPUTextureFormat = 'rgba16float';
 const DEPTH: GPUTextureFormat = 'depth24plus';
@@ -50,7 +51,7 @@ export class Renderer {
   post: Post;
   private hdr: GPUTexture | null = null;
   private depth: GPUTexture | null = null;
-  private trackKey = '';
+  private trackPaths: unknown = null;
   private layoutKey = '';
   private lastT = 0;
   /** 0..1, swells when it is the player's turn. */
@@ -74,9 +75,9 @@ export class Renderer {
     this.post = new Post(d, HDR, gpu.format, mobile ? 5 : 6);
   }
 
-  updateLayout(safe: Insets) {
-    const L = computeLayout(this.gpu.width, this.gpu.height, this.gpu.dpr, safe);
-    const key = `${L.W}x${L.H}@${L.cx},${L.cy},${L.k.toFixed(3)}`;
+  updateLayout(safe: Insets, compact = false, field?: Field) {
+    const L = computeLayout(this.gpu.width, this.gpu.height, this.gpu.dpr, safe, compact, field);
+    const key = `${L.W}x${L.H}@${L.cx},${L.cy},${L.k.toFixed(3)},${compact},${L.field.hx}`;
     if (key !== this.layoutKey) { this.layoutKey = key; this.board.dirty = true; }
     this.layout = L;
     return L;
@@ -122,12 +123,12 @@ export class Renderer {
       const p = st.path;
       const lead = st.pearls[st.pearls.length - 1];
       const dz = lead ? Math.max(0, (lead.s / p.length - 0.6) / 0.4) : 0;
-      g.set([p.x[p.n - 1], p.y[p.n - 1], 0.1, 0.18, 0.55, 0.2, 1.0, 0.08 + 1.4 * dz * dz * (0.7 + 0.3 * Math.sin(t * 6))], n * 8);
+      g.set([p.x[p.n - 1], p.y[p.n - 1], 0.1, 0.18, 0.55, 0.2, 1.0, 0.08 + 0.7 * dz * dz * (0.8 + 0.2 * Math.sin(t * 2.5))], n * 8);
       n++;
     }
     // the clasp's light takes the colour of the pearl it holds, faintly
     const ac = AMMO_LIGHT[sim.ammo[0] % 6];
-    g.set([0, 0, 0.12, 0.22, ac[0], ac[1], ac[2], (0.05 + 0.03 * v.throb) * this.ready], n * 8);
+    g.set([0, 0, 0.12, 0.22, ac[0], ac[1], ac[2], (0.025 + 0.015 * v.throb) * this.ready], n * 8);
     n++;
     new Uint32Array(g.buffer, 6 * 32, 4).set([n, 0, 0, 0]);
     this.device.queue.writeBuffer(this.board.glowU, 0, g);
@@ -158,14 +159,14 @@ export class Renderer {
         const rad = R * (0.35 + 0.65 * toGoal);
         const flags = path.cover(p.s) > 0 ? FLAG_CLIP : 0;
         P.push(p.x, p.y, p.z, rad, p.q, p.color, p.charm ? CHARM_IDX[p.charm] : 0,
-          p.glow * 0.6 + rip * 0.35, flags, toGoal, p.charm ? p.charmT / CHARM_LIFE : 1, (p.id * 0.618) % 1, Math.min(1, rip));
+          (p.glow * 0.6 + rip * 0.35) * FX_LEVEL, flags, toGoal, p.charm ? p.charmT / CHARM_LIFE : 1, (p.id * 0.618) % 1, Math.min(1, rip));
       }
     }
     // pearls of a cleared run: a flare of inner light, then they slump and sink into the puddle
     for (const { p, k } of this.melt.spheres(v.t)) {
       const flare = smooth(0, 0.16, k), slump = smooth(0.14, 0.48, k);
       P.push(p.x, p.y, p.z * (1 - slump) - R * 0.5 * slump, R * (1 + 0.04 * flare - 0.5 * slump), p.q, p.color,
-        p.charm ? CHARM_IDX[p.charm] : 0, 0.15 + 1.3 * flare * (1 - 0.5 * slump), FLAG_CLIP, 1 - smooth(0.24, 0.48, k), 1, 0.3, flare);
+        p.charm ? CHARM_IDX[p.charm] : 0, 0.1 + 1.3 * FX_LEVEL * flare * (1 - 0.5 * slump), FLAG_CLIP, 1 - smooth(0.24, 0.48, k), 1, 0.3, flare);
     }
     for (const sh of sim.shots) P.push(sh.x, sh.y, R * 0.35, R, sh.q, sh.color, 0, 0.35, 0, 1, 1, (sh.id * 0.618) % 1, 0.5);
     // the pearl in the clasp, and the next one riding behind it
@@ -175,7 +176,8 @@ export class Renderer {
     const ql = Math.hypot(...qa);
     const ready = this.ready;
     P.push(0, 0, R * 0.3, R * 0.98 * (0.6 + 0.4 * ready), qa.map((x) => x / ql), sim.ammo[0], 0, 0.02 * v.throb, FLAG_AMMO, 1, 1, 0.37, 0);
-    P.push(-Math.cos(a) * 2.6 * R, -Math.sin(a) * 2.6 * R, R * 0.2, R * 0.48, [0, 0, 0, 1], sim.ammo[1], 0, 0.05, 0, 1, 1, 0.71, 0);
+    // (half again as big as it was, and set just outside the gauge ring)
+    P.push(-Math.cos(a) * NEXT_AT, -Math.sin(a) * NEXT_AT, R * 0.2, NEXT_R, [0, 0, 0, 1], sim.ammo[1], 0, 0.05, 0, 1, 1, 0.71, 0);
     if (v.guide?.ghost) P.push(v.guide.ghost.x, v.guide.ghost.y, R * 0.2, R * 0.9, [0, 0, 0, 1], sim.ammo[0], 0, 0.4, FLAG_GHOST, 0.45, 1, 0.5, 0);
 
     const X = this.fixtures;
@@ -209,7 +211,7 @@ export class Renderer {
       for (const st of sim.strands) {
         const s = st.maxLead + (st.path.length - st.maxLead) * sim.sweep;
         const [x, y] = st.path.pos(s);
-        X.push(FX.comet, x, y, R * 2.2, [0, 1.6, 0, 0], [1.0, 0.8, 0.45, 0]);
+        X.push(FX.comet, x, y, R * 1.8, [0, 0.8, 0, 0], [1.0, 0.8, 0.45, 0]);
       }
     }
   }
@@ -217,8 +219,13 @@ export class Renderer {
   render(sim: Sim, v: View, capture?: () => void) {
     const d = this.device;
     this.ensureTargets();
-    const tk = `${sim.levelIdx}:${sim.level.track}:${sim.level.rot ?? 0}:${sim.level.mirror ?? false}`;
-    if (tk !== this.trackKey) { this.trackKey = tk; this.board.setTrack(sim.paths); this.magic.setTrack(sim.paths); this.melt.clear(); this.spells.clear(); }
+    if (sim.paths !== this.trackPaths) {
+      this.trackPaths = sim.paths;
+      this.board.setTrack(sim.paths, sim.field);
+      this.magic.setTrack(sim.paths);
+      this.melt.clear();
+      this.spells.setField(sim.field);
+    }
     const dt = Math.max(0, Math.min(0.1, v.t - this.lastT));
     this.lastT = v.t;
     this.ready += ((sim.canFire() ? 1 : 0) - this.ready) * Math.min(1, dt * 7);
@@ -254,7 +261,7 @@ export class Renderer {
 
     const swap = this.gpu.context.getCurrentTexture().createView();
     this.post.run(enc, this.hdr!.createView(), this.gpu.width, this.gpu.height, swap, {
-      bloom: 0.6, exposure: 1.0, danger: Math.max(0, (sim.danger() - 0.7) / 0.3), time: v.t,
+      bloom: 0.6 * (0.5 + 0.5 * FX_LEVEL), exposure: 1.0, danger: Math.max(0, (sim.danger() - 0.7) / 0.3), time: v.t,
       waves: this.spells.waves(v.t, this.layout),
     });
     d.queue.submit([enc.finish()]);
@@ -267,4 +274,4 @@ function smooth(a: number, b: number, x: number) {
   return t * t * (3 - 2 * t);
 }
 
-const AMMO_LIGHT: Array<[number, number, number]> = [[1, 0.95, 0.88], [1, 0.75, 0.25], [0.3, 1, 0.5], [0.35, 0.55, 1], [0.75, 0.4, 1], [0.6, 1, 0.85]];
+const AMMO_LIGHT: Array<[number, number, number]> = [[1, 0.95, 0.88], [1, 0.62, 0.15], [0.2, 1, 0.4], [0.25, 0.45, 1], [0.72, 0.3, 1], [0.5, 1, 0.8]];

@@ -104,13 +104,13 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) bp: vec2f, @location(1
   c += specGGX(N, V, Lk, vec3f(0.08), 0.07) * F.keyCol.rgb * F.key.w * irid * 1.4;
   c += film * glow * 0.08;
   // the inner light the pearls give up, hot at first, cooling as the puddle spreads
-  c += glow * (0.12 + 1.4 * heat) * (0.4 + 0.6 * h);
+  c += glow * (0.12 + 1.4 * heat) * (0.4 + 0.6 * h) * FXL;
 
   // the burning edge: gold where the nacre is thick, violet where it thins
   let ec = mix(vec3f(1.0, 0.7, 0.3), vec3f(0.65, 0.32, 1.0), smoothstep(0.25, 0.75, nz));
   let live = smoothstep(0.0, 0.05, er) * (1.0 - smoothstep(0.88, 1.0, er));
   let edge = exp(-abs(e) / 0.045) * live * smoothstep(-2.0 * aa, 2.0 * aa, surf + 0.06);
-  return vec4f(c * cov + ec * edge * 2.4, cov);
+  return vec4f(c * cov + ec * edge * 2.4 * FXL, cov);
 }
 `;
 
@@ -152,7 +152,7 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) lp: vec2f, @location(1
 @fragment fn fs(i: VOut) -> @location(0) vec4f {
   let r2 = dot(i.lp, i.lp) * 16.0;
   let k = exp(-r2 * 1.6) * 2.4 + exp(-r2 * 0.18) * 0.12;
-  return vec4f(i.col * k, 0.0);
+  return vec4f(i.col * k * FXL, 0.0);
 }
 `;
 

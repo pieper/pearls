@@ -1,7 +1,7 @@
 // The invisible force that draws the strand along, made just visible:
 //   ribbon — two faint filaments of light coiled round each run of pearls (a double helix). They are
 //            depth-tested against the pearls, so they weave over and under them; the coil turns
-//            forward with the push (backward under Retrorsum) and sparks run along it.
+//            forward with the push (backward under Ebb) and sparks run along it.
 //   motes  — dust of light whirling round the strand and drifting along the track, thick where the
 //            pearls are, a faint trickle on the empty track ahead; brighter with speed and danger.
 // Both are pure functions of time plus a few integrated phases, so there is no particle state.
@@ -91,10 +91,10 @@ fn helix(i: u32, fil: f32) -> vec4f {
   let danger = smoothstep(0.65, 1.0, i.s / S.a.w);
   var col = mix(vec3f(1.0, 0.8, 0.5), vec3f(0.78, 0.5, 1.0), i.info.y);
   col = mix(col, vec3f(1.0, 0.45, 0.85), danger * 0.6);
-  // Quies cools it to silver
+  // Hush cools it to silver
   col = mix(col, vec3f(0.7, 0.85, 1.0), F.fx.y * 0.7);
   let under = 0.45 + 0.55 * smoothstep(-0.6, 0.3, i.lift);
-  let k = (0.05 + 0.3 * energy + 0.35 * danger + (0.55 + energy) * spark) * under * i.taper * i.info.z;
+  let k = ((0.05 + 0.3 * energy + (0.55 + energy) * spark) * FXL + 0.35 * danger * 0.5) * under * i.taper * i.info.z;
   return vec4f(col * (core + glow) * k, 0.0);
 }
 `;
@@ -146,7 +146,7 @@ fn pathAt(si: u32, s: f32) -> vec4f {
   var col = select(vec3f(1.0, 0.82, 0.55), vec3f(0.75, 0.5, 1.0), h3.x > 0.72);
   col = mix(col, vec3f(1.0, 0.45, 0.85), danger * 0.5);
   col = mix(col, vec3f(0.7, 0.85, 1.0), F.fx.y * 0.7);
-  o.col = col * vis * under * (0.15 + 0.85 * tw) * (0.35 + 0.8 * energy + 1.1 * danger);
+  o.col = col * vis * under * (0.15 + 0.85 * tw) * ((0.35 + 0.8 * energy) * FXL + 1.1 * danger * 0.5);
   return o;
 }
 @fragment fn fs(i: VOut) -> @location(0) vec4f {

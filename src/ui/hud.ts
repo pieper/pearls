@@ -8,8 +8,8 @@ import { LEVELS } from '../sim/levels';
 export type AimGuide = 'off' | 'subtle' | 'full';
 export interface Settings { guide: AimGuide; sound: boolean }
 
-/** Latin for "twice", "thrice"…: the stages of a chain reaction. */
-const STAGE = ['', '', 'bis', 'ter', 'quater', 'quinquies', 'sexies', 'septies', 'octies', 'novies', 'decies'];
+/** The stages of a chain reaction. */
+const STAGE = ['', '', 'Double', 'Triple', 'Quadruple', 'Quintuple', 'Sextuple', 'Septuple', 'Octuple'];
 const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
 export const roman = (n: number) => ROMAN[n - 1] ?? String(n);
 
@@ -30,6 +30,10 @@ export class Hud {
   private banner: HTMLElement;
   private modal: HTMLElement;
   private menuBtn: HTMLButtonElement;
+  private dialEl: HTMLElement;
+  private rail: HTMLElement;
+  private compact = false;
+  private dialKey = '';
   private last = '';
   private scoreEl: HTMLElement;
   private bonusEl: HTMLElement;
@@ -40,6 +44,9 @@ export class Hud {
   private tally = 0;
   private tallyT = -1e9;
   modalOpen = false;
+  /** The title card is up: no game in hand, a safe moment to load a new version. */
+  atTitle = false;
+  onTitle: (() => void) | null = null;
 
   constructor(root: HTMLElement, private actions: HudActions, public settings: Settings, public unlocked: () => number) {
     this.root = root;
@@ -49,6 +56,7 @@ export class Hud {
       <button class="menu" aria-label="Menu">❦</button>
       <div class="floats"></div>
       <div class="banner"></div>
+      <div class="dial" hidden><div class="rail"></div><span>slide here to aim · lift to shoot</span></div>
       <div class="modal" hidden></div>`;
     this.a = root.querySelector('.plaque.a')!;
     this.b = root.querySelector('.plaque.b')!;
@@ -56,6 +64,8 @@ export class Hud {
     this.banner = root.querySelector('.banner')!;
     this.modal = root.querySelector('.modal')!;
     this.menuBtn = root.querySelector('.menu')!;
+    this.dialEl = root.querySelector('.dial')!;
+    this.rail = root.querySelector('.dial .rail')!;
     this.scoreEl = this.b.querySelector('.score')!;
     this.bonusEl = this.b.querySelector('.bonus')!;
     this.menuBtn.addEventListener('click', (e) => { e.stopPropagation(); this.showPause(); });
@@ -63,14 +73,47 @@ export class Hud {
 
   place(L: Layout) {
     const d = L.dpr;
-    const put = (el: HTMLElement, r: { x: number; y: number; w: number; h: number }) => {
-      el.style.left = `${(r.x + r.w / 2) / d}px`;
-      el.style.top = `${(r.y + r.h / 2) / d}px`;
-      el.style.width = `${(r.w * (L.portrait ? 0.44 : 0.72)) / d}px`;
+    const at = (el: HTMLElement, x: number, y: number, w: number) => {
+      el.style.left = `${x / d}px`;
+      el.style.top = `${y / d}px`;
+      el.style.width = `${w / d}px`;
     };
-    put(this.a, L.hud[0]);
-    put(this.b, L.hud[1]);
+    const put = (el: HTMLElement, r: { x: number; y: number; w: number; h: number }) =>
+      at(el, r.x + r.w / 2, r.y + r.h / 2, r.w * (L.portrait ? 0.44 : 0.72));
+    this.compact = L.compact;
     this.root.classList.toggle('portrait', L.portrait);
+    this.root.classList.toggle('compact', L.compact);
+    if (L.compact) {
+      // both plaques share the strip: side by side on top, or one above the other on the left
+      const r = L.hud[0];
+      if (L.portrait) {
+        at(this.a, r.x + r.w * 0.27, r.y + r.h / 2, r.w * 0.48);
+        at(this.b, r.x + r.w * 0.73, r.y + r.h / 2, r.w * 0.42);
+      } else {
+        at(this.a, r.x + r.w / 2, r.y + r.h * 0.37, r.w * 0.86);
+        at(this.b, r.x + r.w / 2, r.y + r.h * 0.63, r.w * 0.86);
+      }
+    } else {
+      put(this.a, L.hud[0]);
+      put(this.b, L.hud[1]);
+    }
+    const D = L.dial;
+    this.dialEl.hidden = !D;
+    if (D) {
+      const s = this.dialEl.style;
+      s.left = `${D.x / d}px`; s.top = `${D.y / d}px`; s.width = `${D.w / d}px`; s.height = `${D.h / d}px`;
+    }
+  }
+
+  /** The dial's engraved ticks slide with the aim while a finger turns it. */
+  dial(on: boolean, aim: number) {
+    if (this.dialEl.hidden) return;
+    const off = (aim / 0.0055) % 28;
+    const key = `${on}|${off.toFixed(1)}`;
+    if (key === this.dialKey) return;
+    this.dialKey = key;
+    this.dialEl.classList.toggle('on', on);
+    this.rail.style.backgroundPosition = this.root.classList.contains('portrait') ? `${off}px 0` : `0 ${-off}px`;
   }
 
   update(sim: Sim) {
@@ -85,9 +128,9 @@ export class Hud {
     const key = `${sim.levelIdx}|${shown}|${sim.lives}`;
     if (key === this.last) return;
     this.last = key;
-    this.a.querySelector('.lvl')!.textContent = `Niveau ${roman(sim.levelIdx + 1)}`;
+    this.a.querySelector('.lvl')!.textContent = `Level ${roman(sim.levelIdx + 1)}`;
     this.a.querySelector('.name')!.textContent = sim.level.name;
-    this.scoreEl.textContent = shown.toLocaleString('fr-FR');
+    this.scoreEl.textContent = shown.toLocaleString('en-US');
     this.b.querySelector('.lives')!.innerHTML = '<i></i>'.repeat(Math.max(0, sim.lives));
   }
 
@@ -98,7 +141,7 @@ export class Hud {
     this.tally += points;
     this.tallyT = now;
     const word = STAGE[combo] ?? '';
-    this.bonusEl.innerHTML = `×${combo}${word ? ` <i>${word}</i>` : ''} <b>+${this.tally.toLocaleString('fr-FR')}</b>`;
+    this.bonusEl.innerHTML = `<i>${word || `×${combo}`} chain</i> <b>+${this.tally.toLocaleString('en-US')}</b>`;
     for (const el of [this.bonusEl, this.scoreEl]) { el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); }
   }
 
@@ -121,13 +164,14 @@ export class Hud {
   }
 
   private open(html: string, wire: (el: HTMLElement) => void) {
+    this.atTitle = false;
     this.modal.innerHTML = `<div class="card">${html}</div>`;
     this.modal.hidden = false;
     this.modalOpen = true;
     wire(this.modal);
   }
 
-  close() { this.modal.hidden = true; this.modalOpen = false; }
+  close() { this.modal.hidden = true; this.modalOpen = false; this.atTitle = false; }
 
   private btn(el: HTMLElement, sel: string, fn: () => void) {
     el.querySelector(sel)?.addEventListener('click', (e) => { e.stopPropagation(); fn(); });
@@ -138,17 +182,19 @@ export class Hud {
     const levels = LEVELS.slice(0, n).map((l, i) => `<button class="lv" data-i="${i}"><em>${roman(i + 1)}</em>${l.name}</button>`).join('');
     this.open(`
       <div class="sigil">◈</div>
-      <h1>Perles</h1>
+      <h1>Pearls</h1>
       <p class="tag">Match three to melt them into light.<br/>Take your time: the strand stirs only after each shot.</p>
-      <button class="go primary">Commencer</button>
+      <button class="go primary">Begin</button>
       ${n > 1 ? `<div class="levels">${levels}</div>` : ''}
-      ${best > 0 ? `<p class="best">Meilleur score · ${best.toLocaleString('fr-FR')}</p>` : ''}
-      <p class="how">Drag and release to shoot · tap the clasp to swap</p>`, (el) => {
+      ${best > 0 ? `<p class="best">Best score · ${best.toLocaleString('en-US')}</p>` : ''}
+      <p class="how">${this.compact ? 'Slide along the dial to aim, lift to shoot · or touch the board · tap the clasp or the next pearl to swap' : 'Drag and release to shoot · tap the clasp or the next pearl to swap'}</p>`, (el) => {
       this.btn(el, '.go', () => { this.close(); this.actions.start(Math.max(0, n - 1)); });
       el.querySelectorAll<HTMLButtonElement>('.lv').forEach((b) => b.addEventListener('click', (e) => {
         e.stopPropagation(); this.close(); this.actions.start(Number(b.dataset.i));
       }));
     });
+    this.atTitle = true;
+    this.onTitle?.();
   }
 
   showPause() {
@@ -158,7 +204,7 @@ export class Hud {
       <h2>Pause</h2>
       <div class="row"><label>Aim guide</label>${opt('guide', 'off', 'Off', s.guide === 'off')}${opt('guide', 'subtle', 'Subtle', s.guide === 'subtle')}${opt('guide', 'full', 'Full', s.guide === 'full')}</div>
       <div class="row"><label>Sound</label>${opt('sound', '1', 'On', s.sound)}${opt('sound', '0', 'Off', !s.sound)}</div>
-      <button class="go primary">Reprendre</button>
+      <button class="go primary">Resume</button>
       <div class="row2"><button class="restart">Restart level</button><button class="title">Title</button></div>`, (el) => {
       el.querySelectorAll<HTMLButtonElement>('.opt').forEach((b) => b.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -177,11 +223,11 @@ export class Hud {
   showWon(sim: Sim, bonus: number, timeBonus: number) {
     this.open(`
       <div class="sigil">✶</div>
-      <h2>Sortilège lié</h2>
+      <h2>Spellbound</h2>
       <p class="tag">${sim.level.name} is bound.</p>
-      <div class="final"><div><label>Track unspent</label><b>+${bonus}</b></div><div><label>Thrift</label><b>+${timeBonus}</b></div><div><label>Score</label><b>${sim.score.toLocaleString('fr-FR')}</b></div></div>
+      <div class="final"><div><label>Track unspent</label><b>+${bonus}</b></div><div><label>Thrift</label><b>+${timeBonus}</b></div><div><label>Score</label><b>${sim.score.toLocaleString('en-US')}</b></div></div>
       <p class="stats">Best chain ×${sim.stats.maxCombo} · ${sim.stats.cleared} pearls melted · ${sim.stats.gaps} gap shots</p>
-      <button class="go primary">Niveau ${roman(((sim.levelIdx + 1) % LEVELS.length) + 1)}</button>`, (el) => {
+      <button class="go primary">Level ${roman(((sim.levelIdx + 1) % LEVELS.length) + 1)}</button>`, (el) => {
       this.btn(el, '.go', () => { this.close(); this.actions.next(); });
     });
   }
@@ -189,9 +235,9 @@ export class Hud {
   showLost(sim: Sim) {
     this.open(`
       <div class="sigil dim">☾</div>
-      <h2>L'abîme</h2>
+      <h2>The Abyss</h2>
       <p class="tag">The strand slipped into the abyss. ${sim.lives} ${sim.lives === 1 ? 'life remains' : 'lives remain'}.</p>
-      <button class="go primary">Encore</button>`, (el) => {
+      <button class="go primary">Try Again</button>`, (el) => {
       this.btn(el, '.go', () => { this.close(); this.actions.retry(); });
     });
   }
@@ -199,10 +245,10 @@ export class Hud {
   showOver(sim: Sim) {
     this.open(`
       <div class="sigil dim">☾</div>
-      <h2>Fin</h2>
+      <h2>The End</h2>
       <p class="tag">The spell is broken at ${sim.level.name}.</p>
-      <div class="final"><div><label>Score</label><b>${sim.score.toLocaleString('fr-FR')}</b></div></div>
-      <button class="go primary">Recommencer</button>`, (el) => {
+      <div class="final"><div><label>Score</label><b>${sim.score.toLocaleString('en-US')}</b></div></div>
+      <button class="go primary">Begin Again</button>`, (el) => {
       this.btn(el, '.go', () => { this.close(); this.actions.newGame(); });
     });
   }

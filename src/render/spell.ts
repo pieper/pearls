@@ -17,7 +17,8 @@ import { PEARL_R } from '../sim/path';
 import type { ClearedPearl } from '../sim/sim';
 import type { Layout } from './layout';
 import { MAX_VORT, Reaction } from './reaction';
-import { ALL } from './wgsl';
+import { SQUARE, type Field } from '../sim/tracks';
+import { ALL, FX_LEVEL } from './wgsl';
 
 const MAX_SPELLS = 8;
 const OUT_N = 64;          // outline points per spell
@@ -126,7 +127,7 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) bp: vec2f, @location(1
   let c = spellCol(S, u1 * 0.13 + n * 0.3) * f1 + spellCol(S, u2 * 0.13 + 0.5) * f2 * 0.8;
   // faint at the first chain reaction, fuller from the next stage on
   let amt = (0.11 + 0.025 * min(lv, 4.0)) * mix(0.4, 1.0, smoothstep(1.0, 2.0, lv)) * env * sup * sup;
-  return vec4f(c * sheen * amt, 0.0);
+  return vec4f(c * sheen * amt * FXL, 0.0);
 }
 `;
 
@@ -222,7 +223,7 @@ fn spine(S: Spell, si: u32, W: Worm, sig: f32, age: f32, m: f32) -> vec3f {
   let fade = smoothstep(0.0, 0.25, i.m) * (1.0 - smoothstep(0.55, 1.0, i.m)) * pow(max(1.0 - i.f, 0.0), 0.7) * handover(S);
   var col = spellCol(S, i.info.y + i.f * 0.35 + a * 0.15);
   col = mix(col, vec3f(1.0, 0.9, 0.7), exp(-i.f * 18.0) * 0.35);
-  let k = (0.3 + 0.06 * S.a.w) * fade;
+  let k = (0.3 + 0.06 * S.a.w) * fade * FXL;
   return vec4f(col * (core * seg + halo) * k, 0.0);
 }
 `;
@@ -318,7 +319,8 @@ export class ComboFx {
       box[0] = Math.min(box[0], E[i] - r); box[1] = Math.min(box[1], E[i + 1] - r);
       box[2] = Math.max(box[2], E[i] + r); box[3] = Math.max(box[3], E[i + 1] + r);
     }
-    box[0] = Math.max(box[0], -1.08); box[1] = Math.max(box[1], -1.08); box[2] = Math.min(box[2], 1.08); box[3] = Math.min(box[3], 1.08);
+    const fx = this.field.hx + 0.08, fy = this.field.hy + 0.08;
+    box[0] = Math.max(box[0], -fx); box[1] = Math.max(box[1], -fy); box[2] = Math.min(box[2], fx); box[3] = Math.min(box[3], fy);
     const dur = Math.min(2.6 + 0.45 * lv, 4.6);
     const col = GLOW[pearls[0].color % 6];
     // the new stage takes over: earlier spells give way quickly, so they escalate rather than pile up
@@ -335,6 +337,9 @@ export class ComboFx {
   }
 
   clear() { this.spells = []; this.reaction.clear(); }
+
+  private field: Field = SQUARE;
+  setField(f: Field) { this.field = f; this.reaction.setField(f); this.clear(); }
 
   /** Run the reaction-diffusion field, stirred by the eddies of the living spells. */
   compute(enc: GPUCommandEncoder, t: number, dt: number) {
@@ -418,8 +423,8 @@ export class ComboFx {
         const left = 1 - ar / life;
         const rad = R * 1.2 + (0.45 + 0.06 * sp.lv) * ar;
         const width = R * (0.45 + 0.3 * ar);
-        const amp = R * (0.05 + 0.02 * Math.min(sp.lv, 4)) * left ** 1.5 * (1 - 0.12 * r) * Math.min(1, ar * 2.5);
-        const glow = 0.012 * left * left * Math.min(1, ar * 2.5);
+        const amp = FX_LEVEL * R * (0.05 + 0.02 * Math.min(sp.lv, 4)) * left ** 1.5 * (1 - 0.12 * r) * Math.min(1, ar * 2.5);
+        const glow = FX_LEVEL * 0.012 * left * left * Math.min(1, ar * 2.5);
         W.set([L.cx + sp.cx * L.k, L.cy - sp.cy * L.k, rad * L.k, width * L.k, amp * L.k, glow, (sp.seed + r * 0.17) % 1, 0], 4 + n * 8);
         n++;
       }
@@ -432,7 +437,7 @@ export class ComboFx {
 
 const waveLife = (lv: number) => 1.6 + 0.15 * lv;
 
-const GLOW: Array<[number, number, number]> = [[1.0, 0.92, 0.82], [1.0, 0.66, 0.12], [0.22, 1.0, 0.42], [0.28, 0.48, 1.0], [0.75, 0.32, 1.0], [0.35, 1.0, 0.75]];
+const GLOW: Array<[number, number, number]> = [[1.0, 0.92, 0.82], [1.0, 0.5, 0.04], [0.1, 1.0, 0.3], [0.15, 0.35, 1.0], [0.7, 0.2, 1.0], [0.25, 1.0, 0.7]];
 
 /**
  * A closed, smoothed outline at distance ro round a chain of pearl centres (a capsule bent along the

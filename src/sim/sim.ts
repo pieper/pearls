@@ -13,7 +13,7 @@
 // The turn:  aim ──fire──▶ resolve (shot, inserts, clears, pull-backs) ──still──▶ advance ──still──▶ aim
 
 import { Path, PEARL_D, PEARL_R } from './path';
-import { buildTrack } from './tracks';
+import { SQUARE, buildTrack, type Field } from './tracks';
 import { LEVELS, type CharmKind, type LevelDef } from './levels';
 import { mulberry32, type Rng } from './rng';
 import { alive } from './motion';
@@ -31,7 +31,7 @@ export const ADVANCE_DECEL = 3 * PEARL_D;
 export const RETRACT_ACCEL = 16 * PEARL_D;
 export const RETRACT_MAX = 7 * PEARL_D;
 /** The strand wants to be whole: a detached segment drifts back in slow surges (peak speed, period). */
-export const DRIFT_SPEED = 1.3 * PEARL_D;
+export const DRIFT_SPEED = 2.6 * PEARL_D;
 export const DRIFT_PERIOD = 1.7;
 export const REWIND_SPEED = 4 * PEARL_D;
 export const REWIND_DIST = 5 * PEARL_D;
@@ -40,9 +40,9 @@ export const INSERT_TIME = 0.14;
 export const INTRO_TIME = 1.4;
 /** Charm pearls fade after this many turns. */
 export const CHARM_LIFE = 8;
-/** Quies: the strand rests through this many turns that would have advanced it. */
+/** Hush: the strand rests through this many turns that would have advanced it. */
 export const STASIS_TURNS = 3;
-/** Oculus: the full aim guide for this many shots. */
+/** Second Sight: the full aim guide for this many shots. */
 export const SEER_TURNS = 5;
 export const UNRAVEL_RADIUS = 2.5 * PEARL_D;
 export const EXTRA_LIFE_EVERY = 6000;
@@ -88,9 +88,9 @@ export interface Strand {
   comboT: number;
   maxLead: number;
   drained: number;
-  /** Distance the rear segment still has to move this turn (negative: recoiling under Retrorsum). */
+  /** Distance the rear segment still has to move this turn (negative: recoiling under Ebb). */
   advanceLeft: number;
-  /** Colours drawn back into the source by Retrorsum; they come out again first. */
+  /** Colours drawn back into the source by Ebb; they come out again first. */
   backlog: number[];
 }
 
@@ -161,7 +161,11 @@ function randQuat(rng: Rng): Quat {
 }
 const smooth = (e0: number, e1: number, x: number) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
 
-export interface SimOptions { seed: number; level?: number; lives?: number }
+/** On a touch screen's field the strand comes on a little gentler: the bots find the long, narrow
+ *  fields harder to aim across (and so does a finger). */
+export const TOUCH_EASE = 0.88;
+
+export interface SimOptions { seed: number; level?: number; lives?: number; field?: Field }
 
 export class Sim {
   seed: number;
@@ -205,25 +209,39 @@ export class Sim {
   private charmClock = 0;
   private pendingCharms: Array<{ kind: CharmKind; x: number; y: number }> = [];
 
+  /** The playing field of the current level. */
+  field: Field = SQUARE;
+  /** A new field to play on, taken up at the next level start. */
+  nextField: Field | null = null;
+  /** Track length on this field over its length on the square: the rush and advance scale by it. */
+  pace = 1;
+
   constructor(opts: SimOptions) {
     this.seed = opts.seed >>> 0;
     if (opts.lives) this.lives = opts.lives;
+    if (opts.field) this.field = opts.field;
     this.startLevel(opts.level ?? 0);
   }
 
   // ------------------------------------------------------------------ level lifecycle
 
+  private rushCount() { return Math.max(4, Math.round(this.level.rush * this.pace)); }
+
   startLevel(idx: number) {
     this.levelIdx = Math.max(0, Math.min(LEVELS.length - 1, idx));
     this.level = LEVELS[this.levelIdx];
-    this.paths = buildTrack(this.level.track, this.level.rot ?? 0, this.level.mirror ?? false);
+    if (this.nextField) { this.field = this.nextField; this.nextField = null; }
+    this.paths = buildTrack(this.level.track, this.level.rot ?? 0, this.level.mirror ?? false, this.field);
+    // the same difficulty on any field: the opening rush and each turn's advance are the same share of the track
+    const total = (ps: Path[]) => ps.reduce((a, p) => a + p.length, 0);
+    this.pace = this.field === SQUARE ? 1 : (total(this.paths) / total(buildTrack(this.level.track))) * TOUCH_EASE;
     const base = (this.seed ^ Math.imul(this.levelIdx + 1, 0x9e3779b1) ^ Math.imul(this.attempt + 1, 0x85ebca6b)) >>> 0;
     this.rngChain = mulberry32(base);
     this.rngAmmo = mulberry32(base ^ 0x1234567);
     this.rngCharm = mulberry32(base ^ 0x7654321);
     this.rngLook = mulberry32(base ^ 0x2468ace);
     this.strands = this.paths.map((path, idx) => ({
-      idx, path, pearls: [], pushV: 0, rushLeft: this.level.rush, energy: 0, combo: 0, comboT: 0, maxLead: 0, drained: 0,
+      idx, path, pearls: [], pushV: 0, rushLeft: this.rushCount(), energy: 0, combo: 0, comboT: 0, maxLead: 0, drained: 0,
       advanceLeft: 0, backlog: [],
     }));
     this.turn = 'advance';
@@ -431,7 +449,7 @@ export class Sim {
     const lv = this.level;
     // Cleared before the spell was bound: another rush comes in.
     if (!draining && !this.sealed && !this.noSpawn && this.strands.every((s) => s.pearls.length === 0 && s.rushLeft === 0)) {
-      for (const st of this.strands) st.rushLeft = lv.rush;
+      for (const st of this.strands) st.rushLeft = this.rushCount();
       this.events.push({ type: 'rush' });
     }
     for (const st of this.strands) {
@@ -457,7 +475,7 @@ export class Sim {
       }
       st.energy += (Math.min(1, Math.abs(st.pushV) / (1.2 * PEARL_D)) - st.energy) * Math.min(1, dt * 3);
 
-      // ---- Retrorsum draws the rear pearls back into the source; they come out again first
+      // ---- Ebb draws the rear pearls back into the source; they come out again first
       while (ps.length && ps[0].s < -PEARL_R * 0.3 && st.pushV < 0) {
         const p = ps.shift()!;
         st.backlog.push(p.color);
@@ -622,7 +640,7 @@ export class Sim {
       let dist = 0;
       if (!this.turnCleared) {
         if (this.effects.stasis > 0) this.effects.stasis--;
-        else dist = this.level.advance * PEARL_D;
+        else dist = this.level.advance * PEARL_D * this.pace;
       }
       if (dist > 0 && this.pearlCount() > 0) {
         for (const st of this.strands) if (st.pearls.length) st.advanceLeft = dist;
@@ -636,7 +654,7 @@ export class Sim {
     this.events.push({ type: 'ready' });
   }
 
-  /** A shot was fired: charms age, Oculus counts down, now and then a new charm appears. */
+  /** A shot was fired: charms age, Second Sight counts down, now and then a new charm appears. */
   private onTurn() {
     this.turns++;
     if (this.effects.seer > 0) this.effects.seer--;

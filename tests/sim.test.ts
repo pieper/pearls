@@ -256,7 +256,7 @@ describe('turns', () => {
     expect(rear.s).toBeCloseTo(s0, 6);
   });
 
-  it('Quies rests the strand through three turns that would have advanced it', () => {
+  it('Hush rests the strand through three turns that would have advanced it', () => {
     const sim = new Sim({ seed: 14 });
     settle(sim);
     sim.effects.stasis = 3;
@@ -269,7 +269,7 @@ describe('turns', () => {
     expect(rear.s - s0).toBeGreaterThan(0.5 * PEARL_D);
   });
 
-  it('Retrorsum draws rear pearls back into the shell, and they come out again first', () => {
+  it('Ebb draws rear pearls back into the shell, and they come out again first', () => {
     const sim = new Sim({ seed: 15 });
     settle(sim);
     const st = sim.strands[0];

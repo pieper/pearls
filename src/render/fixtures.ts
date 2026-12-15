@@ -2,7 +2,7 @@
 //   vortex  — the goal: a violet abyss (le gouffre) with a gilt mouth, swirling faster with danger
 //   shell   — the source: a gilded scallop (coquille Saint-Jacques) the pearls emerge from
 //   clasp   — the claw setting that holds your pearl, ringed by the spell gauge (liquid light)
-//   guide   — the aim line, a dotted thread of light (brighter with Oculus)
+//   guide   — the aim line, a dotted thread of light (brighter with Second Sight)
 //   burst   — an expanding ring of light (inserts, spells, seals)
 //   comet   — a travelling glow (end-of-level sweep)
 //   trail   — the light a shot leaves behind it
@@ -50,14 +50,17 @@ struct VOut {
   return o;
 }
 
-fn goldShade(n: vec3f, rough: f32) -> vec3f {
+fn goldShadeK(n: vec3f, rough: f32, glint: f32) -> vec3f {
   let V = vec3f(0.0, 0.0, 1.0);
   let gold = vec3f(1.0, 0.72, 0.32);
   var c = envColor(reflect(-V, n), rough) * F_Schlick(gold, max(n.z, 0.0)) * 0.9;
-  c += specGGX(n, V, normalize(F.key.xyz), gold, rough) * F.keyCol.rgb * F.key.w;
-  c += specGGX(n, V, normalize(F.fill.xyz), gold, rough) * F.fillCol.rgb * F.fill.w;
+  c += specGGX(n, V, normalize(F.key.xyz), gold, rough) * F.keyCol.rgb * F.key.w * glint;
+  c += specGGX(n, V, normalize(F.fill.xyz), gold, rough) * F.fillCol.rgb * F.fill.w * glint;
   return c;
 }
+fn goldShade(n: vec3f, rough: f32) -> vec3f { return goldShadeK(n, rough, 1.0); }
+/** The clasp's gold: its glints at half strength, so the centre does not blaze. */
+const CLASP_GLINT = 0.45;
 fn ringN(r: f32, r0: f32, r1: f32, dir: vec2f) -> vec3f {
   let t = clamp((r - r0) / (r1 - r0) * 2.0 - 1.0, -1.0, 1.0);
   return normalize(vec3f(dir * t * 1.1, sqrt(max(0.05, 1.0 - t * t))));
@@ -133,7 +136,7 @@ fn clasp(i: VOut) -> vec4f {
 
   // bezel
   let bez = band(r, 1.04 * R, 1.3 * R, aa);
-  if (bez > 0.0) { col = goldShade(ringN(r, 1.04 * R, 1.3 * R, dir), 0.2); a = bez; }
+  if (bez > 0.0) { col = goldShadeK(ringN(r, 1.04 * R, 1.3 * R, dir), 0.2, CLASP_GLINT); a = bez; }
   // claws: six prongs gripping the pearl, turning with the aim
   let k = TAU / 6.0;
   let rel = ang - aim + k * 0.5;
@@ -145,7 +148,7 @@ fn clasp(i: VOut) -> vec4f {
     let tt = clamp(cw / clawR, 0.0, 1.0);
     let tang = vec2f(-dir.y, dir.x) * sign(sector);
     let n = normalize(vec3f(tang * tt * 0.9 + dir * 0.35 * smoothstep(1.0 * R, 0.84 * R, r), sqrt(1.0 - tt * tt * 0.8)));
-    col = mix(col, goldShade(n, 0.16), claw);
+    col = mix(col, goldShadeK(n, 0.16, CLASP_GLINT), claw);
     a = max(a, claw);
   }
   // the gauge channel: ebony groove, gilt edges, filled clockwise from the top with liquid light
@@ -156,17 +159,17 @@ fn clasp(i: VOut) -> vec4f {
     var cc = vec3f(0.01, 0.006, 0.008);
     let filled = 1.0 - smoothstep(gauge - 0.004, gauge + 0.004, ga);
     let flow = fbm(vec2f(ga * 40.0 - t * 1.5, r / R * 4.0));
-    var liquid = mix(vec3f(1.0, 0.62, 0.22), vec3f(0.7, 0.35, 1.0), 0.5 + 0.5 * sin(ga * 12.0 - t * 2.0)) * (1.2 + 1.6 * flow);
-    liquid *= 1.0 + sealed * (1.5 + sin(t * 5.0));
+    var liquid = mix(vec3f(1.0, 0.62, 0.22), vec3f(0.7, 0.35, 1.0), 0.5 + 0.5 * sin(ga * 12.0 - t * 2.0)) * (0.6 + 0.8 * flow);
+    liquid *= 1.0 + sealed * (0.8 + 0.3 * sin(t * 2.0));
     cc = mix(cc, liquid, filled);
     // the meniscus at the leading edge
-    cc += vec3f(1.0, 0.9, 0.7) * 3.0 * exp(-abs(ga - gauge) * 300.0) * step(0.002, gauge) * (1.0 - sealed);
+    cc += vec3f(1.0, 0.9, 0.7) * 1.5 * exp(-abs(ga - gauge) * 300.0) * step(0.002, gauge) * (1.0 - sealed);
     col = mix(col, cc, ch); a = max(a, ch);
   }
   for (var e = 0; e < 2; e++) {
     let rr = select(g1, g0, e == 0);
     let edge = band(r, rr - 0.06 * R, rr + 0.06 * R, aa);
-    if (edge > 0.0) { col = mix(col, goldShade(ringN(r, rr - 0.06 * R, rr + 0.06 * R, dir), 0.2), edge); a = max(a, edge); }
+    if (edge > 0.0) { col = mix(col, goldShadeK(ringN(r, rr - 0.06 * R, rr + 0.06 * R, dir), 0.2, CLASP_GLINT), edge); a = max(a, edge); }
   }
   // the aim pointer: a small gilt fleuron on the gauge ring
   let pa = vec2f(cos(aim), sin(aim));
@@ -176,7 +179,7 @@ fn clasp(i: VOut) -> vec4f {
   let flm = 1.0 - smoothstep(-aa, aa, max(fl, max(-tip - 1.0, tip - 1.0)));
   if (flm > 0.0) {
     let n = normalize(vec3f(vec2f(-pa.y, pa.x) * sign(pt.y) * 0.5, 1.0));
-    col = mix(col, goldShade(n, 0.16) * (0.8 + 0.4 * ready), flm); a = max(a, flm);
+    col = mix(col, goldShadeK(n, 0.16, CLASP_GLINT) * (0.8 + 0.4 * ready), flm); a = max(a, flm);
   }
   return vec4f(col * a, a);
 }
@@ -201,8 +204,8 @@ fn burst(i: VOut) -> vec4f {
   let t = i.b.x;          // 0..1
   let col = i.c.rgb;
   let ring = exp(-pow((r - t) / (0.06 + 0.12 * t), 2.0)) * (1.0 - t) * (1.0 - t);
-  let core = exp(-r * r * 30.0) * max(0.0, 1.0 - t * 3.0);
-  return vec4f(col * (ring + core) * i.b.y, 0.0);
+  let core = 0.35 * exp(-r * r * 30.0) * max(0.0, 1.0 - t * 3.0);
+  return vec4f(col * (ring + core) * i.b.y * FXL, 0.0);
 }
 
 fn trail(i: VOut) -> vec4f {
@@ -214,12 +217,12 @@ fn trail(i: VOut) -> vec4f {
   let wid = 0.2 + 0.8 * x;
   let core = exp(-(y * y) / (wid * wid * 0.1)) + 0.15 * exp(-(y * y) / (wid * wid * 0.8));
   let shimmer = 0.65 + 0.35 * sin(i.lp.x / F.board.w * 5.0 - F.time.x * 40.0);
-  return vec4f(col * core * x * x * shimmer * i.b.z, 0.0);
+  return vec4f(col * core * x * x * shimmer * i.b.z * 0.5, 0.0);
 }
 
 fn comet(i: VOut) -> vec4f {
   let r = length(i.lp) / i.a.z;
-  let c = i.c.rgb * (exp(-r * r * 9.0) * 2.0 + exp(-r * 3.0) * 0.4) * i.b.y;
+  let c = i.c.rgb * (exp(-r * r * 9.0) * 2.0 + exp(-r * 3.0) * 0.4) * i.b.y * FXL;
   return vec4f(c, 0.0);
 }
 

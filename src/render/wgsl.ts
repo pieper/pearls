@@ -117,43 +117,53 @@ fn specGGX(N: vec3f, V: vec3f, L: vec3f, f0: vec3f, rough: f32) -> vec3f {
 `;
 
 /**
- * Pearl colours: six clearly different hues, each with its own pattern (see pearls.ts):
- *   0 Ivory (plain)  1 Gold (rings)  2 Jade (dots)  3 Azure (swirl)  4 Amethyst (star)  5 Tahitian black (gold flecks)
+ * Pearl colours: six jewel hues, each with its own pattern (see pearls.ts):
+ *   0 Pearl white (plain)  1 Topaz (rings)  2 Emerald (dots)  3 Sapphire (swirl)  4 Amethyst (star)  5 Black opal (gold flecks)
  * Body (linear albedo), overtone (the tint rising toward the rim), inner-glow tint, and pattern ink.
  */
 export const PALETTE = /* wgsl */ `
 const PEARL_BODY = array<vec3f, 6>(
-  vec3f(0.86, 0.84, 0.79),  // Ivory
-  vec3f(0.95, 0.60, 0.07),  // Gold
-  vec3f(0.08, 0.56, 0.22),  // Jade
-  vec3f(0.08, 0.26, 0.92),  // Azure
-  vec3f(0.50, 0.14, 0.80),  // Amethyst
-  vec3f(0.03, 0.035, 0.045), // Tahitian black
+  vec3f(0.88, 0.86, 0.82),  // Pearl white
+  vec3f(1.0, 0.40, 0.0),    // Topaz
+  vec3f(0.0, 0.42, 0.07),   // Emerald
+  vec3f(0.01, 0.09, 1.0),   // Sapphire
+  vec3f(0.48, 0.01, 1.0),   // Amethyst
+  vec3f(0.02, 0.03, 0.04),  // Black opal
 );
 const PEARL_OVERTONE = array<vec3f, 6>(
   vec3f(1.0, 0.88, 0.9),
-  vec3f(1.0, 0.85, 0.55),
-  vec3f(0.7, 1.0, 0.85),
-  vec3f(0.7, 0.85, 1.0),
-  vec3f(1.0, 0.7, 1.0),
-  vec3f(0.45, 1.0, 0.75),
+  vec3f(1.0, 0.7, 0.3),
+  vec3f(0.5, 1.0, 0.7),
+  vec3f(0.5, 0.7, 1.0),
+  vec3f(1.0, 0.55, 1.0),
+  vec3f(0.3, 1.0, 0.75),
 );
 const PEARL_GLOW = array<vec3f, 6>(
   vec3f(1.0, 0.92, 0.82),
-  vec3f(1.0, 0.66, 0.12),
-  vec3f(0.22, 1.0, 0.42),
-  vec3f(0.28, 0.48, 1.0),
-  vec3f(0.75, 0.32, 1.0),
-  vec3f(0.35, 1.0, 0.75),
+  vec3f(1.0, 0.5, 0.04),
+  vec3f(0.1, 1.0, 0.3),
+  vec3f(0.15, 0.35, 1.0),
+  vec3f(0.7, 0.2, 1.0),
+  vec3f(0.25, 1.0, 0.7),
 );
 const PEARL_INK = array<vec3f, 6>(
-  vec3f(0.86, 0.84, 0.79),
-  vec3f(0.40, 0.16, 0.01),
-  vec3f(0.50, 0.95, 0.58),
-  vec3f(0.55, 0.74, 1.0),
-  vec3f(0.92, 0.66, 1.0),
+  vec3f(0.88, 0.86, 0.82),
+  vec3f(0.36, 0.08, 0.0),
+  vec3f(0.08, 0.8, 0.24),
+  vec3f(0.2, 0.5, 1.0),
+  vec3f(0.9, 0.38, 1.0),
   vec3f(1.0, 0.72, 0.25),
 );
 `;
 
-export const ALL = FRAME + NOISE + ENV + BRDF + PALETTE;
+/**
+ * How strong the decorative effects are: combo spells, the melt's glow, the ribbon and motes, bursts,
+ * trails and bloom. 1 is the full show; a third keeps them gentle for eyes troubled by floaters or
+ * by brightness (the user's choice, 2026-12-15).
+ */
+export const FX_LEVEL = 0.33;
+const FX = /* wgsl */ `
+const FXL: f32 = ${FX_LEVEL};
+`;
+
+export const ALL = FRAME + NOISE + ENV + BRDF + PALETTE + FX;

@@ -8,9 +8,9 @@
 // It only runs while a spell is alive; frozen view time (dt = 0) freezes it too.
 
 import { PEARL_R } from '../sim/path';
+import type { Field } from '../sim/tracks';
 import { ALL } from './wgsl';
 
-const EXT = 1.08;          // the grid covers [-EXT, EXT]^2 in board units
 const IT_RATE = 540;       // reaction iterations per second of view time
 const MAX_IT = 12;         // per frame
 const LIFE_DECAY = 0.27;   // life per second
@@ -24,14 +24,13 @@ const COMPUTE_WGSL = /* wgsl */ `
 struct RDU {
   info: vec4f,    // N, seconds per iteration, life decay per iteration, vortex count
   seed: vec4f,    // disc count, hue, life, random
-  zone: vec4f,    // life zone centre xy, radius
+  zone: vec4f,    // life zone centre xy, radius; w: the grid covers [-w, w]^2 in board units
   vort: array<vec4f, ${MAX_VORT}>,    // x, y, sigma, angular speed (rad/s, signed)
   discs: array<vec4f, ${MAX_SEEDS}>,  // x, y, radius
 };
 @group(0) @binding(0) var<uniform> U: RDU;
 @group(0) @binding(1) var src: texture_2d<f32>;
 @group(0) @binding(2) var dst: texture_storage_2d<rgba32float, write>;
-const EXT = ${EXT};
 const DA = 1.0;
 const DB = 0.5;
 const FEED = 0.055;
@@ -41,7 +40,7 @@ fn bil(p: vec2f) -> vec4f {
   let q = p - 0.5; let i = vec2i(floor(q)); let f = q - floor(q);
   return mix(mix(ld(i), ld(i + vec2i(1, 0)), f.x), mix(ld(i + vec2i(0, 1)), ld(i + vec2i(1, 1)), f.x), f.y);
 }
-fn boardOf(pc: vec2f) -> vec2f { return (pc / U.info.x * 2.0 - 1.0) * EXT; }
+fn boardOf(pc: vec2f) -> vec2f { return (pc / U.info.x * 2.0 - 1.0) * U.zone.w; }
 fn flow(b: vec2f) -> vec2f {
   var v = vec2f(0.0);
   for (var k = 0u; k < u32(U.info.w); k++) {
@@ -58,7 +57,7 @@ fn flow(b: vec2f) -> vec2f {
   let pc = vec2f(id.xy) + 0.5;
   // carried round by the eddies, then diffusion and the reaction
   let vb = flow(boardOf(pc)) * U.info.y;
-  let s = bil(pc - vb / (2.0 * EXT) * U.info.x);
+  let s = bil(pc - vb / (2.0 * U.zone.w) * U.info.x);
   let lap = (ld(c + vec2i(1, 0)) + ld(c - vec2i(1, 0)) + ld(c + vec2i(0, 1)) + ld(c - vec2i(0, 1))) * 0.2
           + (ld(c + vec2i(1, 1)) + ld(c - vec2i(1, 1)) + ld(c + vec2i(1, -1)) + ld(c + vec2i(-1, 1))) * 0.05 - ld(c);
   let A = s.x; let B = s.y; let life = s.z;
@@ -101,7 +100,7 @@ fn flow(b: vec2f) -> vec2f {
 const DRAW_WGSL = ALL + /* wgsl */ `
 @group(1) @binding(0) var state: texture_2d<f32>;
 @group(1) @binding(1) var boardMat: texture_2d<f32>;
-const EXT = ${EXT};
+@group(1) @binding(2) var<uniform> EXTU: vec4f;   // x: the grid covers [-x, x]^2
 fn ld(c: vec2i) -> vec4f { let n = i32(textureDimensions(state).x); return textureLoad(state, clamp(c, vec2i(0), vec2i(n - 1)), 0); }
 fn bil(p: vec2f) -> vec4f {
   let q = p - 0.5; let i = vec2i(floor(q)); let f = q - floor(q);
@@ -118,13 +117,13 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) bp: vec2f };
 @vertex fn vs(@builtin(vertex_index) vi: u32) -> VOut {
   var cs = array<vec2f, 6>(vec2f(-1, -1), vec2f(1, -1), vec2f(-1, 1), vec2f(-1, 1), vec2f(1, -1), vec2f(1, 1));
   var o: VOut;
-  o.bp = cs[vi] * EXT;
+  o.bp = cs[vi] * EXTU.x;
   o.pos = clipOfBoard(o.bp);
   return o;
 }
 @fragment fn fs(i: VOut) -> @location(0) vec4f {
   let n = f32(textureDimensions(state).x);
-  let pc = (i.bp / EXT * 0.5 + 0.5) * n;
+  let pc = (i.bp / EXTU.x * 0.5 + 0.5) * n;
   let s = bil(pc);
   let B = s.y;
   let aa = fwidth(B);
@@ -133,7 +132,7 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) bp: vec2f };
   let gy = bil(pc + vec2f(0.0, 1.0)).y - bil(pc - vec2f(0.0, 1.0)).y;
   // gold-leaf filigree: the pattern drawn as fine contour lines (a constant width on the board, never
   // thinner than a pixel), over a faint glow through its body; iridescent along the lines
-  let g = length(vec2f(gx, gy)) * 0.5 * n / (2.0 * EXT);
+  let g = length(vec2f(gx, gy)) * 0.5 * n / (2.0 * EXTU.x);
   let hw = max(g * 0.0022, aa * 0.8);
   let l1 = 1.0 - smoothstep(hw * 0.4, hw * 1.4, abs(B - 0.2));
   let l2 = 1.0 - smoothstep(hw * 0.4, hw * 1.4, abs(B - 0.34));
@@ -142,7 +141,7 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) bp: vec2f };
   let dye = dyeCol(s.w);
   let line = mix(dye, film, 0.35);
   let c = dye * body * 0.07 + line * (l1 * 0.75 + l2 * 0.35);
-  return vec4f(c * smoothstep(0.03, 0.12, B), 0.0);
+  return vec4f(c * smoothstep(0.03, 0.12, B) * FXL, 0.0);
 }
 `;
 
@@ -164,6 +163,9 @@ export class Reaction {
   private pending: Seed[] = [];
   private activeUntil = -1;
   private stale = true;
+  /** The grid covers [-ext, ext]^2: the field plus a margin. */
+  private ext = 1.08;
+  private extBuf: GPUBuffer;
 
   constructor(private device: GPUDevice, frameBGL: GPUBindGroupLayout, hdr: GPUTextureFormat, depth: GPUTextureFormat, mobile: boolean) {
     const d = device;
@@ -193,8 +195,11 @@ export class Reaction {
       entries: [
         { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+        { binding: 2, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       ],
     });
+    this.extBuf = d.createBuffer({ label: 'reaction-ext', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    d.queue.writeBuffer(this.extBuf, 0, new Float32Array([this.ext, 0, 0, 0]));
     const dmod = d.createShaderModule({ label: 'reaction-draw', code: DRAW_WGSL });
     this.drawPipe = d.createRenderPipeline({
       label: 'reaction-draw', layout: d.createPipelineLayout({ bindGroupLayouts: [frameBGL, this.dbgl] }),
@@ -211,6 +216,14 @@ export class Reaction {
   }
 
   clear() { this.pending = []; this.activeUntil = -1; this.stale = true; }
+
+  setField(f: Field) {
+    const ext = Math.max(f.hx, f.hy) + 0.08;
+    if (ext === this.ext) return;
+    this.ext = ext;
+    this.device.queue.writeBuffer(this.extBuf, 0, new Float32Array([ext, 0, 0, 0]));
+    this.clear();
+  }
 
   get active() { return this.activeUntil > 0; }
 
@@ -229,11 +242,12 @@ export class Reaction {
     const nv = Math.min(MAX_VORT, vort.length / 4);
     u.set([this.n, itDt, LIFE_DECAY * itDt, nv], 0);
     u.set(vort.slice(0, nv * 4), 12);
+    u[11] = this.ext;
     const s = this.pending.shift();
     if (s) {
       const nd = Math.min(MAX_SEEDS, s.discs.length);
       u.set([nd, s.hue, s.life, Math.random()], 4);
-      u.set([s.cx, s.cy, s.radius, 0], 8);
+      u.set([s.cx, s.cy, s.radius, this.ext], 8);
       s.discs.slice(0, nd).forEach(([x, y], i) => u.set([x, y, PEARL_R * 1.05, 0], 12 + 4 * MAX_VORT + i * 4));
     }
     this.device.queue.writeBuffer(this.uBuf, 0, u);
@@ -253,7 +267,7 @@ export class Reaction {
     if (this.activeUntil < 0 || this.stale) return;
     if (mat !== this.mat) { this.mat = mat; this.dbg = [null, null]; }
     const bg = (this.dbg[this.cur] ??= this.device.createBindGroup({
-      layout: this.dbgl, entries: [{ binding: 0, resource: this.views[this.cur] }, { binding: 1, resource: mat }],
+      layout: this.dbgl, entries: [{ binding: 0, resource: this.views[this.cur] }, { binding: 1, resource: mat }, { binding: 2, resource: { buffer: this.extBuf } }],
     }));
     pass.setPipeline(this.drawPipe);
     pass.setBindGroup(0, frameBG);

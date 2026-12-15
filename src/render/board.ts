@@ -3,6 +3,7 @@
 // rosewood, gilt molding and Art Nouveau inlay, mother-of-pearl and ebony cartouches).
 
 import type { Path } from '../sim/path';
+import { SQUARE, type Field } from '../sim/tracks';
 import { PEARL_R } from '../sim/path';
 import type { Layout } from './layout';
 import { ALL } from './wgsl';
@@ -39,7 +40,7 @@ struct BakeU {
   lens: vec4f,    // path lengths, strands 0..3
   cartA: vec4f,   // cartouche A: centre xy (board), radii zw
   cartB: vec4f,
-  misc: vec4f,    // x portrait
+  misc: vec4f,    // x portrait, y compact (touch), zw field half-extents
 };
 @group(1) @binding(0) var sdf: texture_2d<f32>;
 @group(1) @binding(1) var samp: sampler;
@@ -218,7 +219,7 @@ fn flourish(p: vec2f, cart: vec4f, horiz: bool) -> f32 {
   let e = 1.25 / F.board.z;     // ~1 px in board units
   let aa = 1.0 / F.board.z;
   var o: Out;
-  let sdBoard = sdRoundBox(b, vec2f(1.0), 0.09);
+  let sdBoard = sdRoundBox(b, B.misc.zw, 0.09);
 
   if (sdBoard < 0.0) {
     // ----------------------------------------------------------------- velvet
@@ -348,15 +349,17 @@ fn flourish(p: vec2f, cart: vec4f, horiz: bool) -> f32 {
   for (var i = 0; i < 2; i++) {
     let c = select(B.cartB, B.cartA, i == 0);
     if (c.z <= 0.0) { continue; }
-    let q = (b - c.xy) / c.zw;
-    let r = length(q);
-    let dpx = (r - 1.0) * min(c.z, c.w);      // approx distance in board units
+    // desktop: an oval cartouche; touch: a long rounded panel along the strip
+    var dpx = (length((b - c.xy) / c.zw) - 1.0) * min(c.z, c.w);      // approx distance in board units
+    if (B.misc.y > 0.5) { dpx = sdRoundBox(b - c.xy, c.zw, min(c.z, c.w) * 0.85); }
     goldW = max(goldW, 1.0 - smoothstep(0.006 - aa, 0.006 + aa, abs(dpx)));
     goldW = max(goldW, 1.0 - smoothstep(0.0018 - aa, 0.0018 + aa, abs(dpx + 0.03)));
     if (dpx < -0.008 && dpx > -0.02) { nacre = 1.0; }
     if (dpx <= -0.02) { ebony = 1.0; }
-    let fl = flourish(b, c, B.misc.x > 0.5);
-    goldW = max(goldW, 1.0 - smoothstep(0.004 - aa, 0.004 + aa, fl));
+    if (B.misc.y < 0.5) {
+      let fl = flourish(b, c, B.misc.x > 0.5);
+      goldW = max(goldW, 1.0 - smoothstep(0.004 - aa, 0.004 + aa, fl));
+    }
   }
   if (ebony > 0.0) {
     alb = vec3f(0.012, 0.008, 0.007) * (0.8 + 0.4 * vnoise(b * vec2f(40.0, 300.0)));
@@ -528,7 +531,13 @@ export class Board {
   }
 
   /** New track: rebuild the distance field. */
-  setTrack(paths: Path[]) {
+  /** The field the track was laid out on, and the extent its distance field covers. */
+  private field: Field = SQUARE;
+  private sdfExt = SDF_EXTENT;
+
+  setTrack(paths: Path[], field: Field = SQUARE) {
+    this.field = field;
+    this.sdfExt = Math.max(field.hx, field.hy) + 0.1;
     const d = this.device;
     const segs: number[] = [];
     paths.forEach((p, si) => {
@@ -547,7 +556,7 @@ export class Board {
     const P = d.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     const pd = new ArrayBuffer(16);
     new Uint32Array(pd, 0, 2).set([segs.length / 8, this.sdfRes]);
-    new Float32Array(pd, 8, 1)[0] = SDF_EXTENT;
+    new Float32Array(pd, 8, 1)[0] = this.sdfExt;
     d.queue.writeBuffer(P, 0, pd);
     this.sdfTex?.destroy();
     this.sdfTex = d.createTexture({
@@ -599,12 +608,17 @@ export class Board {
       const ok = r.w / L.k > 0.25 && r.h / L.k > 0.16;
       return ok ? [cx, cy, rx, ry] : [0, 0, 0, 0];
     };
+    // touch: one long ebony plaque in the plaque strip (no flourishes), nothing on the dial
+    const plaque = (r: { x: number; y: number; w: number; h: number }) => {
+      const cx = (r.x + r.w / 2 - L.cx) / L.k, cy = (L.cy - (r.y + r.h / 2)) / L.k;
+      return L.portrait ? [cx, cy, (r.w / L.k) * 0.48, (r.h / L.k) * 0.42] : [cx, cy, (r.w / L.k) * 0.45, Math.min(r.h * 0.32, r.w * 1.6) / L.k];
+    };
     const u = new Float32Array(20);
-    u.set([SDF_EXTENT, PEARL_R, 0, 0], 0);
+    u.set([this.sdfExt, PEARL_R, 0, 0], 0);
     u.set(this.lens, 4);
-    u.set(cart(L.hud[0]), 8);
-    u.set(cart(L.hud[1]), 12);
-    u.set([L.portrait ? 1 : 0, 0, 0, 0], 16);
+    u.set(L.compact ? plaque(L.hud[0]) : cart(L.hud[0]), 8);
+    u.set(L.compact ? [0, 0, 0, 0] : cart(L.hud[1]), 12);
+    u.set([L.portrait ? 1 : 0, L.compact ? 1 : 0, this.field.hx, this.field.hy], 16);
     d.queue.writeBuffer(this.bakeU, 0, u);
     const bg = d.createBindGroup({
       layout: (this as any)._bakeBGL,

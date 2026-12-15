@@ -6,8 +6,12 @@ more to melt them away. Chain reactions call up spells of light that grow, swirl
 
 **Play:** https://pieper.github.io/pearls/
 
-- **iPhone / iPad:** open the link in Safari, then Share → *Add to Home Screen*. It runs full screen and
-  works offline once installed. Requires iOS / iPadOS 26 or later (WebGPU).
+- **iPhone / iPad:** open the link in Safari, then Share → *Add to Home Screen*. It runs full screen,
+  with the board shaped to the screen and an aim dial below it (slide to aim, lift to shoot; tap the
+  clasp or the next pearl to swap). Requires iOS / iPadOS 26 or later (WebGPU).
+- **Updates and offline:** whenever the network answers, a launch or reload gets the latest version;
+  without one (airplane mode) the installed copy plays. An update found while the app is open is
+  applied at the next title screen, never in the middle of a game.
 - **Desktop:** any browser with WebGPU (Chrome, Edge, Safari 26+). Mouse or trackpad to aim, click to
   shoot, right-click or Space to swap.
 

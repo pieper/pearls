@@ -7,6 +7,7 @@
 //   npm run balance                        all levels, 16 seeds
 //   npm run balance -- --seeds 40 --levels 1-3 --who careful
 
+import { fieldFor } from '../../src/sim/tracks';
 import { choose } from '../../src/sim/bot';
 import { LEVELS } from '../../src/sim/levels';
 import { mulberry32 } from '../../src/sim/rng';
@@ -17,6 +18,9 @@ const flag = (name: string, dflt: string) => { const i = args.indexOf(`--${name}
 const seeds = Number(flag('seeds', '16'));
 const [l0, l1] = flag('levels', `1-${LEVELS.length}`).split('-').map(Number);
 const who = flag('who', 'both');
+// --field <aspect>: play on a touch screen's field (e.g. 1.6 for a phone held upright)
+const fieldArg = flag('field', '');
+const field = fieldArg ? fieldFor(Number(fieldArg)) : undefined;
 
 interface Player { name: string; samples: number; skill: number; jitter: number }
 const PLAYERS: Player[] = [
@@ -27,7 +31,7 @@ const PLAYERS: Player[] = [
 interface Result { won: boolean; turns: number; peak: number; score: number; maxCombo: number; progress: number }
 
 function play(level: number, seed: number, P: Player): Result {
-  const sim = new Sim({ seed, level, lives: 1 });
+  const sim = new Sim({ seed, level, lives: 1, field });
   const rnd = mulberry32(seed * 7919 + 17);
   let peak = 0;
   for (let i = 0; i < 120 * 60 * 30; i++) {

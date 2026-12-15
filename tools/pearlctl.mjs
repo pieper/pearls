@@ -55,6 +55,14 @@ const DEVICES = {
     width: 820, height: 1180, deviceScaleFactor: 2, isMobile: true, hasTouch: true,
     ua: 'Mozilla/5.0 (iPad; CPU OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1',
   },
+  'iphone-15-land': {
+    width: 852, height: 393, deviceScaleFactor: 3, isMobile: true, hasTouch: true,
+    ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1',
+  },
+  'ipad-land': {
+    width: 1180, height: 820, deviceScaleFactor: 2, isMobile: true, hasTouch: true,
+    ua: 'Mozilla/5.0 (iPad; CPU OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1',
+  },
   'desktop': { width: 1440, height: 900, deviceScaleFactor: 2, isMobile: false, hasTouch: false },
 };
 

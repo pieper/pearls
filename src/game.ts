@@ -12,13 +12,26 @@ import { Hud, roman, type Settings } from './ui/hud';
 import type { CaptureResult, DebugHooks } from './debug/api';
 import { choose } from './sim/bot';
 import { mulberry32 } from './sim/rng';
+import { touchField } from './render/layout';
+import { SQUARE, type Field } from './sim/tracks';
 
-const PALETTE_CSS = ['#fff4e6', '#ffc23d', '#6fe08a', '#7fa0ff', '#cf8bff', '#8ff0d0'];
+const PALETTE_CSS = ['#fff4e6', '#ffa41f', '#3fe070', '#6a8cff', '#c27aff', '#7ff0c8'];
 
 const store = {
   get<T>(k: string, d: T): T { try { const v = localStorage.getItem(k); return v ? { ...d, ...JSON.parse(v) } : d; } catch { return d; } },
   set(k: string, v: unknown) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
+
+/** Touch screens get the compact layout: a field shaped to the screen, larger text, an aim dial.
+ *  ?layout=touch or ?layout=desk overrides the guess. */
+function isCompact(): boolean {
+  const q = new URLSearchParams(location.search).get('layout');
+  if (q === 'touch') return true;
+  if (q === 'desk') return false;
+  return matchMedia('(pointer: coarse)').matches && !matchMedia('(pointer: fine)').matches;
+}
+
+const sameField = (a: Field, b: Field) => a.hx === b.hx && a.hy === b.hy;
 
 function safeInsets() {
   const el = document.createElement('div');
@@ -51,6 +64,7 @@ export class Game {
   private cpuMs = 0;
   private ticks = 0;
   private insets = safeInsets();
+  readonly compact = isCompact();
   private captures: Array<{ scale: number; resolve: (r: CaptureResult) => void }> = [];
   private pendingModal: { at: number; fn: () => void } | null = null;
   /** Debug: view time at which everything stops (a still frame for screenshots). */
@@ -61,7 +75,8 @@ export class Game {
   constructor(private gpu: Gpu, hudRoot: HTMLElement, seed: number) {
     this.settings = store.get<Settings>('pearls.settings', { guide: 'subtle', sound: true });
     this.progress = store.get('pearls.progress', { unlocked: 1, best: 0 });
-    this.sim = new Sim({ seed });
+    resizeGpu(gpu);
+    this.sim = new Sim({ seed, field: this.compact ? touchField(gpu.width, gpu.height, gpu.dpr, this.insets) : undefined });
     this.renderer = new Renderer(gpu);
     this.hud = new Hud(hudRoot, {
       start: (lv) => { this.sim.newGame(lv); this.paused = false; },
@@ -77,6 +92,7 @@ export class Game {
     }, this.settings, () => Math.min(LEVELS.length, this.progress.unlocked));
     this.input = new Input(gpu.canvas, () => this.renderer.layout, {
       aim: (a) => this.sim.setAim(a),
+      getAim: () => this.sim.aim,
       fire: () => { if (!this.paused && !this.hud.modalOpen) this.sim.fire(); },
       swap: () => { if (!this.paused && !this.hud.modalOpen) this.sim.swap(); },
       pause: () => { if (this.hud.modalOpen) return; this.paused = true; this.hud.showPause(); },
@@ -90,7 +106,18 @@ export class Game {
 
   private layout() {
     resizeGpu(this.gpu);
-    const L = this.renderer.updateLayout(this.insets);
+    const sim = this.sim;
+    if (this.compact) {
+      // the field follows the screen's shape; a new one waits for the next level, unless this one has not begun
+      const want = touchField(this.gpu.width, this.gpu.height, this.gpu.dpr, this.insets);
+      if (!sameField(want, sim.nextField ?? sim.field)) {
+        sim.nextField = sameField(want, sim.field) ? null : want;
+        if (sim.nextField && sim.turns === 0 && sim.shots.length === 0 && sim.levelScore === 0 && sim.phase !== 'won' && sim.phase !== 'lost') {
+          sim.startLevel(sim.levelIdx);
+        }
+      }
+    } else if (sim.field !== SQUARE) sim.nextField = SQUARE;
+    const L = this.renderer.updateLayout(this.insets, this.compact, sim.field);
     this.hud.place(L);
   }
 
@@ -113,7 +140,7 @@ export class Game {
     if (Math.round(rect.width * this.gpu.dpr) !== this.gpu.width || Math.round(rect.height * this.gpu.dpr) !== this.gpu.height) {
       this.insets = safeInsets();
       this.layout();
-    }
+    } else if (this.renderer.layout.field !== this.sim.field) this.layout();
     const sim = this.sim;
     const frozen = this.freezeAt !== null && this.view.t >= this.freezeAt;
     if (frozen) dt = 0;
@@ -138,6 +165,7 @@ export class Game {
     v.guide = this.guide();
     this.renderer.render(sim, v, () => this.onSubmitted());
     this.hud.update(sim);
+    this.hud.dial(this.input.dialing, sim.aim);
     this.cpuMs += (performance.now() - t0 - this.cpuMs) * 0.05;
   }
 
@@ -191,12 +219,12 @@ export class Game {
     this.onEvent?.(e);
     switch (e.type) {
       case 'levelStart':
-        this.hud.announce(LEVELS[e.level].name, `Niveau ${roman(e.level + 1)}`);
+        this.hud.announce(LEVELS[e.level].name, `Level ${roman(e.level + 1)}`);
         this.renderer.melt.clear();
         this.view.ripples = [];
         break;
       case 'insert':
-        this.burst(e.x, e.y, PEARL_D * 1.1, [1, 0.95, 0.85], 0.45, 0.3);
+        this.burst(e.x, e.y, PEARL_D * 1.1, [1, 0.95, 0.85], 0.3, 0.3);
         this.view.ripples.push({ strand: e.strand, id: e.id, t0: this.view.t });
         break;
       case 'clear': {
@@ -214,22 +242,20 @@ export class Game {
         this.hud.float(L, e.x, e.y + 0.08, `${e.count > 1 ? `Double ` : ''}gap +${e.score}`, '#e8c170');
         break;
       case 'charmSpawn':
-        this.burst(e.x, e.y, PEARL_D * 2, [1, 0.85, 0.5], 1, 0.8);
+        this.burst(e.x, e.y, PEARL_D * 2, [1, 0.85, 0.5], 0.5, 1.0);
         break;
       case 'charm': {
         const info = CHARM_INFO[e.kind];
         this.hud.announce(info.name, info.gloss);
-        this.burst(e.x, e.y, e.kind === 'unravel' ? PEARL_D * 3 : PEARL_D * 4, [1, 0.8, 0.45], 2, 1.0);
-        this.burst(0, 0, 1.4, [0.7, 0.4, 1], 0.6, 1.4);
+        this.burst(e.x, e.y, PEARL_D * 3, [1, 0.8, 0.45], 0.8, 1.3);
         break;
       }
       case 'seal':
-        this.hud.announce('Scellé', 'the source is sealed — clear the strand');
-        this.burst(0, 0, 1.6, [1, 0.75, 0.35], 1.2, 1.6);
-        for (const st of sim.strands) this.burst(st.path.x[0], st.path.y[0], PEARL_D * 4, [1, 0.8, 0.4], 2, 1.2);
+        this.hud.announce('Sealed', 'the source is closed — clear the strand');
+        for (const st of sim.strands) this.burst(st.path.x[0], st.path.y[0], PEARL_D * 3, [1, 0.8, 0.4], 0.7, 1.5);
         break;
       case 'drain':
-        this.hud.announce("L'abîme", 'the strand is lost');
+        this.hud.announce('The Abyss', 'the strand is lost');
         break;
       case 'won':
         this.progress.unlocked = Math.max(this.progress.unlocked, Math.min(LEVELS.length, sim.levelIdx + 2));
@@ -246,7 +272,7 @@ export class Game {
         this.pendingModal = { at: this.view.t + 0.6, fn: () => this.hud.showOver(sim) };
         break;
       case 'extraLife':
-        this.hud.float(L, 0, 0.25, 'Une perle de plus', '#fff1d6', true);
+        this.hud.float(L, 0, 0.25, 'An extra pearl', '#fff1d6', true);
         break;
       default:
         break;
@@ -349,7 +375,7 @@ export class Game {
       state: () => ({
         ...this.sim.snapshot(), paused: this.paused, modal: this.hud.modalOpen,
         gpu: { tier: this.gpu.tier, size: [this.gpu.width, this.gpu.height], dpr: this.gpu.dpr, adapter: this.gpu.adapterInfo },
-        layout: { portrait: this.renderer.layout.portrait, k: +this.renderer.layout.k.toFixed(1) },
+        layout: (({ portrait, compact, k, cx, cy, dpr, field }) => ({ portrait, compact, k: +k.toFixed(1), cx: +cx.toFixed(1), cy: +cy.toFixed(1), dpr, field }))(this.renderer.layout),
       }),
       capture: (scale) => new Promise((resolve) => this.captures.push({ scale: scale || 1, resolve })),
       perf: () => ({ fps: +this.fps.toFixed(1), cpuMs: +this.cpuMs.toFixed(2), ticks: this.ticks, pearls: this.sim.pearlCount() }),

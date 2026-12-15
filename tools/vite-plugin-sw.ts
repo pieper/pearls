@@ -9,22 +9,50 @@ const PUBLIC_FILES = ['manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-
 const TEMPLATE = `/* Pearls service worker (generated). */
 const CACHE = 'pearls-__BUILD__';
 const FILES = __FILES__;
+/** How long the page waits for the network before it starts from the installed copy. */
+const PATIENCE = 4000;
+
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith('pearls-') && k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
+
+// The page: always asked of the network, revalidated past the HTTP cache, so a reload or a launch
+// gets the latest deploy; offline (or with no answer in PATIENCE ms) the installed copy plays.
+async function page(req) {
+  const cache = await caches.open(CACHE);
+  const net = fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' }).then((r) => {
+    if (r.ok) cache.put('./', r.clone());
+    return r;
+  });
+  const kept = (await cache.match('./')) || (await caches.match('./')) || (await caches.match('index.html'));
+  if (!kept) return net;
+  const late = new Promise((res) => setTimeout(() => res(null), PATIENCE));
+  try {
+    const r = await Promise.race([net, late]);
+    if (r && r.ok) return r;
+  } catch (_) { /* offline */ }
+  return kept;
+}
+
+// Everything else: built files are named by their content, so a cached copy is always right. Whatever
+// comes from the network is kept too, so the version on screen also plays offline.
+async function file(req) {
+  // this version's own copy first (an older cache may linger for a moment during a handover)
+  const cache = await caches.open(CACHE);
+  const hit = (await cache.match(req)) || (await caches.match(req));
+  if (hit) return hit;
+  const r = await fetch(req);
+  if (r.ok && r.type === 'basic') cache.put(req, r.clone());
+  return r;
+}
+
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
-  if (req.mode === 'navigate') {
-    // Network first for the page, so a new deploy shows up as soon as we are online.
-    e.respondWith(fetch(req).then((r) => { const copy = r.clone(); caches.open(CACHE).then((c) => c.put('./', copy)); return r; })
-      .catch(() => caches.match('./').then((r) => r || caches.match('index.html'))));
-    return;
-  }
-  e.respondWith(caches.match(req).then((hit) => hit || fetch(req)));
+  e.respondWith(req.mode === 'navigate' ? page(req) : file(req));
 });
 `;
 

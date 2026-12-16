@@ -17,6 +17,7 @@
 // it touches; a fire pearl, when its set melts, bursts and takes one more pearl from each side.
 //
 // The turn:  aim ──fire──▶ resolve (shot, inserts, clears, pull-backs) ──still──▶ advance ──still──▶ aim
+// (the player may already fire during the advance glide; that shot's turn resolves once the glide rests)
 
 import { Path, PEARL_D, PEARL_R } from './path';
 import { SQUARE, buildTrack, type Field } from './tracks';
@@ -103,6 +104,12 @@ export interface Shot {
   color: number;
   /** A rainbow pearl takes the colour of what it hits; a fire pearl keeps its colour and is armed. */
   special: Special | null;
+  /**
+   * The pearl the aim line showed when it was fired, the side it would go, and the contact point
+   * relative to that pearl. The shot follows that point if the strand glides on while it flies, so
+   * what you aimed at is what you get (at rest it flies dead straight, as aimed).
+   */
+  lock: { strand: number; id: number; ahead: boolean; ox: number; oy: number } | null;
   speed: number;
   crossings: number;
   band: boolean[];
@@ -301,16 +308,27 @@ export class Sim {
 
   setAim(angle: number) { this.aim = angle; }
 
+  /**
+   * The next pearl may fly once the last shot has played out: every insert, melt and chain reaction is
+   * done. It need not wait for the strand's slow glide forward after a turn that cleared nothing (nor
+   * the glide after the opening rush): a click then would feel ignored, and the guide shows where the
+   * shot will land. The turn that shot starts resolves once the glide too has come to rest.
+   */
   canFire(): boolean {
-    return this.phase === 'play' && this.turn === 'aim' && this.reload <= 0 && this.shots.length === 0;
+    if (this.phase !== 'play' || this.reload > 0 || this.shots.length) return false;
+    if (this.turn === 'aim') return true;
+    return this.turn === 'advance' && this.strands.every((st) => st.rushLeft === 0);
   }
 
   fire(): boolean {
     if (!this.canFire()) return false;
     const dx = Math.cos(this.aim), dy = Math.sin(this.aim);
     const color = this.ammo[0];
+    const hit = this.probe(this.aim);
+    const target = hit ? this.strands[hit.strand].pearls[hit.index] : null;
+    const lock = hit && target ? { strand: hit.strand, id: target.id, ahead: hit.ahead, ox: hit.x - target.x, oy: hit.y - target.y } : null;
     this.shots.push({
-      id: this.nextId++, x: dx * CLASP_R * 0.5, y: dy * CLASP_R * 0.5, dx, dy, color, special: this.ammoKind[0], speed: SHOT_SPEED, crossings: 0,
+      id: this.nextId++, x: dx * CLASP_R * 0.5, y: dy * CLASP_R * 0.5, dx, dy, color, special: this.ammoKind[0], lock, speed: SHOT_SPEED, crossings: 0,
       band: this.strands.map(() => false), q: randQuat(this.rngLook), dist: 0,
     });
     this.ammo[0] = this.ammo[1];
@@ -487,7 +505,8 @@ export class Sim {
           if (st.rushLeft > 0 && --st.rushLeft === 0) st.advanceLeft = RUSH_GLIDE;
         }
       }
-      if (ps.length === 0) continue;
+      // (a strand emptied mid-glide has nothing left to move: its glide is over, or the turn would never end)
+      if (ps.length === 0) { if (gliding) { st.advanceLeft = 0; st.pushV = 0; } continue; }
 
       // ---- segments before moving: remember gaps so rejoins can be detected
       const gapAfter: boolean[] = new Array(ps.length).fill(false);
@@ -726,13 +745,26 @@ export class Sim {
       const ds = travel / n;
       let alive = true;
       for (let k = 0; k < n && alive; k++) {
+        if (sh.lock) {
+          // follow the pearl it was aimed at (it may be gliding); lose the lock if that pearl is gone
+          const L = sh.lock;
+          const t = this.strands[L.strand].pearls.find((p) => p.id === L.id);
+          if (!t) sh.lock = null;
+          else {
+            const ax = t.x + L.ox - sh.x, ay = t.y + L.oy - sh.y;
+            const d = Math.hypot(ax, ay);
+            if (d > PEARL_R * 0.5) { sh.dx = ax / d; sh.dy = ay / d; }
+          }
+        }
         sh.x += sh.dx * ds;
         sh.y += sh.dy * ds;
         sh.dist += ds;
         sh.q = qroll(sh.q, -sh.dy, sh.dx, ds / PEARL_R);
         const hit = this.hitTest(sh.x, sh.y);
         if (hit) {
-          this.insert(sh, hit.strand, hit.index, hit.ahead);
+          const L = sh.lock;
+          const onTarget = L && hit.strand === L.strand && this.strands[L.strand].pearls[hit.index].id === L.id;
+          this.insert(sh, hit.strand, hit.index, onTarget ? L.ahead : hit.ahead);
           alive = false;
           break;
         }
@@ -872,7 +904,7 @@ export class Sim {
   insertColor(strand: number, index: number, ahead: boolean, color: number, crossings = 0, special: Special | null = null) {
     const p = this.strands[strand].pearls[index];
     this.insert({
-      id: this.nextId++, x: p.x, y: p.y, dx: 0, dy: 0, color, special, speed: 0, crossings, band: [], q: [0, 0, 0, 1], dist: 0,
+      id: this.nextId++, x: p.x, y: p.y, dx: 0, dy: 0, color, special, lock: null, speed: 0, crossings, band: [], q: [0, 0, 0, 1], dist: 0,
     }, strand, index, ahead);
     this.turn = 'resolve';
     this.turnCleared = false;

@@ -242,6 +242,39 @@ describe('turns', () => {
     expect(rear.s - s0).toBeCloseTo(sim.level.advance * PEARL_D, 3);
   });
 
+  it('may fire while the strand glides forward, and that turn resolves after the glide', () => {
+    const sim = new Sim({ seed: 12 });
+    settle(sim);
+    sim.insertColor(0, 8, true, 9);
+    for (let i = 0; i < 120 * 3 && sim.turn !== 'advance'; i++) sim.step();
+    expect(sim.turn).toBe('advance');
+    steps(sim, 0.25);
+    expect(sim.strands[0].advanceLeft).toBeGreaterThan(0);
+    expect(sim.canFire()).toBe(true);
+    sim.setAim(-Math.PI / 2);
+    expect(sim.fire()).toBe(true);
+    expect(sim.turn).toBe('resolve');
+    settle(sim);
+    expect(sim.strands[0].advanceLeft).toBe(0);
+    expect(sim.turn).toBe('aim');
+  });
+
+  it('a strand emptied while it glides ends its glide, so the turn still ends', () => {
+    // the twins: two strands; the source sealed, one strand cleared out while both glide
+    const sim = new Sim({ seed: 12, level: LEVELS.findIndex((l) => l.track === 'twin') });
+    settle(sim);
+    expect(sim.strands.length).toBe(2);
+    sim.sealed = true;
+    for (const st of sim.strands) st.advanceLeft = 2 * PEARL_D;
+    sim.turn = 'advance';
+    steps(sim, 0.2);
+    sim.strands[0].pearls = [];
+    settle(sim);
+    expect(sim.phase).toBe('play');
+    expect(sim.strands[0].advanceLeft).toBe(0);
+    expect(sim.turn).toBe('aim');
+  });
+
   it('a turn that clears does not advance', () => {
     const sim = new Sim({ seed: 13 });
     settle(sim);

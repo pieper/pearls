@@ -298,6 +298,42 @@ export class Hud {
     setTimeout(() => el.remove(), 1400);
   }
 
+  /** The newest multiplier label: it gives way when the next stage's label comes, so they never pile up. */
+  private lastMult: HTMLElement | null = null;
+
+  /** A float's position in CSS px, kept clear of the edges so a label is never cut off. */
+  private floatAt(L: Layout, bx: number, by: number, el: HTMLElement, margin: number) {
+    const w = this.floats.clientWidth || innerWidth, h = this.floats.clientHeight || innerHeight;
+    const x = Math.min(w - margin, Math.max(margin, (L.cx + bx * L.k) / L.dpr));
+    const y = Math.min(h - margin, Math.max(margin, (L.cy - by * L.k) / L.dpr));
+    el.style.left = `${x}px`;
+    el.style.top = `${y}px`;
+  }
+
+  /** A stage of a chain reaction: its multiplier floats up, larger with every stage, with its points beneath. */
+  multiplier(L: Layout, bx: number, by: number, stage: number, points: number) {
+    const prev = this.lastMult?.querySelector<HTMLElement>('.in');
+    if (prev) prev.style.opacity = '0';
+    const el = document.createElement('div');
+    el.className = 'float mult';
+    el.innerHTML = `<div class="in"><b>×${stage}</b><small>+${points.toLocaleString('en-US')}</small></div>`;
+    el.style.setProperty('--s', String(Math.min(1.6, 1 + 0.2 * (stage - 2))));
+    this.floatAt(L, bx, by, el, 60);
+    this.floats.appendChild(el);
+    this.lastMult = el;
+    setTimeout(() => el.remove(), 2300);
+  }
+
+  /** A chain reaction has ended: its bonus floats up where it finished. */
+  chain(L: Layout, bx: number, by: number, stages: number, bonus: number) {
+    const el = document.createElement('div');
+    el.className = 'float chainf';
+    el.innerHTML = `<span>${STAGE[stages] ?? `×${stages}`} chain</span><b>+${bonus.toLocaleString('en-US')}</b>`;
+    this.floatAt(L, bx, by, el, 80);
+    this.floats.appendChild(el);
+    setTimeout(() => el.remove(), 2900);
+  }
+
   announce(title: string, sub = '') {
     this.banner.innerHTML = `<b>${title}</b>${sub ? `<span>${sub}</span>` : ''}`;
     this.banner.classList.remove('show');
@@ -335,7 +371,8 @@ export class Hud {
       ${away.length ? `<p class="best">Set in your jewel box since your last visit</p><div class="jewels">${this.jewelRows(away)}</div>` : ''}
       ${R && R.hall().length ? `<div class="hall">${this.hallHtml(5)}</div>` : best > 0 ? `<p class="best">Best score · ${best.toLocaleString('en-US')}</p>` : ''}
       ${R ? `<div class="box">${this.boxHtml(30)}</div>` : ''}
-      <p class="how">${this.compact ? 'Slide along the dial to aim, lift to shoot · or touch the board · tap the clasp or the next pearl to swap' : 'Drag and release to shoot · tap the clasp or the next pearl to swap'}</p>`, (el) => {
+      <p class="how">${this.compact ? 'Slide along the dial to aim, lift to shoot · or drag on the board: the pearl flies away from your finger · the small pearl shows what comes next' : 'The pearl flies away from the pointer · click to shoot · the small pearl shows what comes next'}</p>
+      <p class="how">Chain reactions multiply: ×2, ×3, ×4… and a long chain earns a rich bonus · a rainbow pearl takes the colour it touches · a fire pearl's set bursts one more pearl on each side</p>`, (el) => {
       this.btn(el, '.go', () => { this.close(); this.actions.start(Math.max(0, n - 1)); });
       el.querySelectorAll<HTMLButtonElement>('.lv').forEach((b) => b.addEventListener('click', (e) => {
         e.stopPropagation(); this.close(); this.actions.start(Number(b.dataset.i));

@@ -2,7 +2,7 @@
 //   1. each pearl flares with inner light            (drawn by the renderer as a pearl instance)
 //   2. it slumps into a shared puddle of liquid nacre  (metaballs over the whole run, marbled film)
 //   3. a noise-threshold front with a gold-violet edge eats the puddle
-//   4. luminous mist rises from the front and spirals into the spell gauge at its meniscus
+//   4. a foggy puff of smoke is breathed out of the melting pearls and drawn in to the clasp at the centre
 // Each pearl of a run starts a little later the farther it lies from the run's centre, so the spell
 // spreads outward. Everything is a function of time since the clear: no simulation state.
 
@@ -11,8 +11,8 @@ import { ALL } from './wgsl';
 
 export const MELT_DUR = 1.15;
 const STAGGER = 0.055;
-const MIST_PER = 7;
-const MIST_LIFE = 1.3;
+const MIST_PER = 3;
+const MIST_LIFE = 1.7;
 const MAX_GROUPS = 32;
 const MAX_BLOBS = 256;
 
@@ -115,44 +115,73 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) bp: vec2f, @location(1
 `;
 
 const MIST_WGSL = COMMON + /* wgsl */ `
-struct VOut { @builtin(position) pos: vec4f, @location(0) lp: vec2f, @location(1) col: vec3f };
+// A puff of fog breathed out by each melting pearl, then drawn in to the clasp at the centre like
+// smoke down a flue: it billows a moment, then is sucked in along a gently curving path, stretching
+// along its way and thinning as it goes. Soft-edged noise, no sparks, nothing that flickers.
+struct VOut {
+  @builtin(position) pos: vec4f,
+  @location(0) lp: vec2f,                       // puff space (stretched along the motion)
+  @location(1) col: vec4f,                      // rgb, opacity
+  @location(2) misc: vec4f,                     // noise seed, age, stretch, -
+};
+fn smokeAt(p0: vec2f, a0: f32, side: f32, e: f32) -> vec2f {
+  // polar about the centre: the radius closes, the angle turns a little, like water to a drain
+  let r = length(p0) * (1.0 - e);
+  let th = a0 + side * 0.55 * e * (2.0 - e);
+  return vec2f(cos(th), sin(th)) * r;
+}
+fn suck(u: f32) -> f32 { return u * u * u * (2.2 - 1.2 * u); }
 @vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
   var o: VOut;
   let bi = ii / MIST_PER; let j = ii % MIST_PER;
   let b = blobs[bi];
   let h = hash22(vec2f(f32(bi) * 7.13 + b.b.z * 101.0, f32(j) * 3.71 + 0.5));
   let h2 = hash22(h * 91.7 + vec2f(3.1, 1.7));
-  let born = b.b.y + b.a.w + DUR * (0.38 + 0.5 * h.x);
-  let u = (F.time.x - born) / (MIST_LIFE * (0.8 + 0.4 * h.y));
+  // breathed out as the pearl slumps, the puffs of one pearl a beat apart
+  let born = b.b.y + b.a.w + DUR * (0.22 + 0.16 * f32(j) + 0.08 * h.x);
+  let u = (F.time.x - born) / (MIST_LIFE * (0.9 + 0.2 * h.y));
   if (u <= 0.0 || u >= 1.0) { o.pos = vec4f(0.0, 0.0, -2.0, 1.0); return o; }
   let R = F.board.w;
-  let a0 = h2.x * TAU;
-  let p0 = b.a.xy + vec2f(cos(a0), sin(a0)) * R * 0.95 * sqrt(h2.y);
-  // into the spell gauge, at its meniscus
-  let ga = clamp(F.gauge.x, 0.0, 1.0);
-  let ta = PI * 0.5 - ga * TAU + (h.x - 0.5) * 0.35;
-  let p1 = vec2f(cos(ta), sin(ta)) * 2.0 * R;
-  let dir = p1 - p0;
-  let len = max(length(dir), 1e-4);
-  let nrm = vec2f(-dir.y, dir.x) / len;
-  // linger and rise, then rush in on a curving path; a small spiral on top
-  let e = u * u * (1.6 - 0.6 * u);
+  let jit = (h2 - 0.5) * R * 0.7;
+  let p0 = b.a.xy + jit;
+  let a0 = atan2(p0.y, p0.x);
   let side = select(-1.0, 1.0, h2.y > 0.5);
-  var p = mix(p0, p1, e) + nrm * side * sin(e * PI) * len * (0.12 + 0.12 * h.y);
-  p += vec2f(cos(u * 14.0 + a0), sin(u * 14.0 + a0)) * R * 0.3 * (1.0 - u) * smoothstep(0.0, 0.2, u);
-  let size = R * (0.1 + 0.08 * h2.x) * (1.0 - 0.45 * u);
+  let e = suck(u);
+  let pc = smokeAt(p0, a0, side, e);
+  let pn = smokeAt(p0, a0, side, suck(min(u + 0.02, 1.0)));
+  let vel = (pn - pc) / 0.02;                      // board units per unit of age
+  let sp = length(vel);
+  let vd = select(normalize(-p0 + vec2f(1e-5)), vel / max(sp, 1e-5), sp > 1e-4);
+  let vn = vec2f(-vd.y, vd.x);
+  // swells as it billows, then narrows as it is drawn in; streaks with its speed
+  let size = R * (0.75 + 0.55 * smoothstep(0.0, 0.3, u)) * (1.0 - 0.6 * e) * (0.85 + 0.3 * h2.x);
+  let stretch = 1.0 + clamp(sp / (8.0 * R), 0.0, 1.6);
   let c = corner(vi);
-  o.pos = clipOfBoard(p + c * size * 4.0);
-  o.lp = c;
+  o.pos = clipOfBoard(pc + (vd * c.x * stretch + vn * c.y) * size * 2.2);
+  o.lp = c * 2.2;
   let ci = u32(b.b.x + 0.5) % 6u;
-  let fade = smoothstep(0.0, 0.12, u) * (1.0 - smoothstep(0.78, 1.0, u));
-  o.col = mix(PEARL_GLOW[ci], vec3f(1.0, 0.85, 0.6), 0.25 + 0.5 * u) * fade * b.b.w;
+  // fades in, thins near the clasp as it is swallowed, and is gone before it reaches the pearl there
+  let near = smoothstep(1.4 * R, 3.2 * R, length(pc));
+  let fade = smoothstep(0.0, 0.18, u) * (1.0 - smoothstep(0.7, 1.0, u)) * mix(0.15, 1.0, near);
+  // pale and foggy, tinged with the pearl it came from
+  let tint = mix(vec3f(0.62, 0.58, 0.66), PEARL_GLOW[ci], 0.35);
+  o.col = vec4f(tint, fade * min(b.b.w, 1.3));
+  o.misc = vec4f(h.x * 17.0 + h2.x * 5.0 + f32(j) * 3.3, u, stretch, 0.0);
   return o;
 }
 @fragment fn fs(i: VOut) -> @location(0) vec4f {
-  let r2 = dot(i.lp, i.lp) * 16.0;
-  let k = exp(-r2 * 1.6) * 2.4 + exp(-r2 * 0.18) * 0.12;
-  return vec4f(i.col * k * FXL, 0.0);
+  let q = i.lp;
+  let env = exp(-dot(q, q) * 0.9);
+  if (env < 0.01) { discard; }
+  // soft billowing noise, drifting back along the puff so it seems to flow toward the centre
+  let s = i.misc.x; let u = i.misc.y;
+  let w = vec2f(fbm(q * 0.9 + vec2f(s, u * 1.3)), fbm(q * 0.9 + vec2f(u * 0.9, -s)));
+  let n = fbm(q * 1.15 + w * 1.2 + vec2f(s * 1.7 + u * 2.2, s));
+  let dens = env * smoothstep(0.28, 0.72, n * (0.75 + 0.45 * env));
+  // lit a little more on its upper side, toward the lights at the top of the field
+  let lit = 0.8 + 0.25 * clamp(q.y * 0.4, -1.0, 1.0);
+  let k = dens * i.col.a;
+  return vec4f(i.col.rgb * lit * k * 0.22, k * 0.35);
 }
 `;
 

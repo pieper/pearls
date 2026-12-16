@@ -41,7 +41,6 @@ function play(level: number, seed: number, P: Player): Result {
     if (sim.canFire()) {
       peak = Math.max(peak, sim.danger());
       const c = choose(sim, rnd, P.samples, P.skill);
-      if (c.swap) sim.swap();
       sim.setAim(c.angle + (rnd() * 2 - 1) * P.jitter);
       sim.fire();
     }

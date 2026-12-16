@@ -1,19 +1,22 @@
 // Pointer, touch and keyboard input, unified on Pointer Events.
-//   Mouse / trackpad: the aim follows the pointer; click fires; right-click or a click on the clasp swaps.
-//   Touch / pen: press and drag to aim (the guide shows), lift to fire; tap the clasp or the next pearl to swap;
-//                drag back onto the clasp to cancel the shot.
+//   The pointer stands behind the shot, like drawing a sling: the pearl flies away from it, so a finger
+//   never hides what it aims at (the mouse works the same way, for consistency).
+//   Mouse / trackpad: the aim points away from the pointer; click fires (a click on the clasp does nothing).
+//   Touch / pen: press and drag behind the clasp to aim (the guide shows), lift to fire; drag back onto the
+//                clasp to cancel the shot.
+//   There is no swapping: the next pearl is shown as a clue, but the pearl in the clasp is the one you play.
 //   Touch layout: the strip beyond the board is an aim dial, the rim of a great wheel round the
 //                board: sliding along it turns the aim, lifting shoots, sliding up onto the board cancels.
-//   Keys: ←/→ aim, Space/Enter fire, Tab/S swap, Esc/P pause.
+//                (A wheel turns rigidly, so pushing its rim swings the aim the same way as dragging behind.)
+//   Keys: ←/→ aim, Space/Enter fire, Esc/P pause.
 
-import { NEXT_AT, NEXT_R, pixelToBoard, type Layout } from './render/layout';
+import { pixelToBoard, type Layout } from './render/layout';
 
 export interface InputSink {
   aim(angle: number): void;
   /** The current aim (the dial turns it). */
   getAim(): number;
   fire(): void;
-  swap(): void;
   pause(): void;
   /** Any first gesture (audio unlock). */
   gesture(): void;
@@ -72,22 +75,20 @@ export class Input {
     return Math.abs(x) < L.field.hx && Math.abs(y) < L.field.hy;
   }
 
+  /** Aim away from the pointer: it stands behind the clasp, the pearl flies the other way. */
   private aimAt(e: PointerEvent) {
     const [x, y] = this.board(e);
-    if (Math.hypot(x, y) > 0.02) this.sink.aim(Math.atan2(y, x));
+    if (Math.hypot(x, y) > 0.02) this.sink.aim(Math.atan2(-y, -x));
   }
 
   private onDown(e: PointerEvent) {
     this.sink.gesture();
     this.pointerType = e.pointerType;
-    if (e.pointerType === 'mouse' && e.button === 2) { this.sink.swap(); return; }
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     const [x, y] = this.board(e);
     const dial = this.inDial(e);
-    // the clasp, or the next pearl riding behind it: a tap there swaps
-    const na = this.sink.getAim();
-    const onNext = Math.hypot(x + Math.cos(na) * NEXT_AT, y + Math.sin(na) * NEXT_AT) < NEXT_R * 1.4;
-    const onClasp = !dial && (Math.hypot(x, y) < CLASP_HIT || onNext);
+    // a press on the clasp aims nothing until it is dragged out; a tap there does nothing
+    const onClasp = !dial && Math.hypot(x, y) < CLASP_HIT;
     this.down = { id: e.pointerId, x: e.clientX, y: e.clientY, onClasp, moved: false, dial, lx: e.clientX, ly: e.clientY };
     try { this.canvas.setPointerCapture(e.pointerId); } catch {}
     if (dial) { this.dialing = true; this.aiming = true; }
@@ -133,7 +134,7 @@ export class Input {
     }
     const [x, y] = this.board(e);
     const onClaspNow = Math.hypot(x, y) < CLASP_HIT;
-    if (d.onClasp && !d.moved) { this.sink.swap(); return; }
+    if (d.onClasp && !d.moved) return;
     if (onClaspNow) return; // dragged back onto the clasp: cancel
     this.aimAt(e);
     this.sink.fire();
@@ -145,7 +146,6 @@ export class Input {
     if (isDown) {
       this.sink.gesture();
       if (k === ' ' || k === 'Enter') { e.preventDefault(); this.sink.fire(); }
-      else if (k === 'Tab' || k === 's' || k === 'S') { e.preventDefault(); this.sink.swap(); }
       else if (k === 'Escape' || k === 'p' || k === 'P') this.sink.pause();
     }
     if (k === 'ArrowLeft' || k === 'ArrowRight' || k === 'ArrowUp' || k === 'ArrowDown') {

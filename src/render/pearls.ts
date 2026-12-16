@@ -1,7 +1,9 @@
 // Pearls as sphere impostors: an analytic sphere per instanced quad, rotated by each pearl's rolling
 // quaternion so its pattern and nacre roll with it as it travels. Layers: a wrap-lit translucent body, thin-film nacre
 // interference (three wavelengths), the luster reflection of the atelier, an iridescent orient at the
-// rim, faint growth rings, a breathing inner glow and, for charm pearls, a Latin spell sigil.
+// rim, faint growth rings, a breathing inner glow. Special pearls: a rainbow pearl is striped in six
+// jewel colours (painted on the pearl, so the stripes roll); a fire pearl keeps its colour and pattern
+// with an ember and a starburst of light at its heart.
 // Writes depth so the force ribbon can weave in front of and behind them. Also draws soft shadows.
 
 import { ALL } from './wgsl';
@@ -14,12 +16,15 @@ export const FLAG_CLIP = 1;     // clip against tunnel covers
 export const FLAG_GHOST = 2;    // aim preview ghost
 export const FLAG_AMMO = 4;     // the pearl held in the clasp
 export const FLAG_PREVIEW = 8;  // the small pearl where the aim line meets the strand
+export const FLAG_WILD = 16;    // a rainbow pearl
+/** Sigil (instance a.y): the fire pearl's starburst. */
+export const SIGIL_FIRE = 1;
 
 const COMMON = ALL + /* wgsl */ `
 struct Inst { p: vec4f, q: vec4f, a: vec4f, e: vec4f };
 // p: x, y, z (float height), radius   q: orientation
-// a: colour, charm (0 none, 1 rewind, 2 stasis, 3 seer, 4 solve), glow, flags
-// e: alpha, charm life 0..1, seed, emphasis
+// a: colour, sigil (0 none, 1 fire), glow, flags
+// e: alpha, -, seed, emphasis
 @group(1) @binding(0) var<storage, read> inst: array<Inst>;
 @group(1) @binding(1) var boardMat: texture_2d<f32>;
 
@@ -51,36 +56,35 @@ struct VOut {
   return o;
 }
 
-// --- spell sigils (in the pearl's face, unit radius)
-fn sdSeg(p: vec2f, a: vec2f, b: vec2f) -> f32 { let pa = p - a; let ba = b - a; let h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0); return length(pa - ba * h); }
-fn sigil(kind: i32, p: vec2f) -> f32 {
-  if (kind == 1) {        // Ebb: a turning arrow
-    let r = length(p); let a = atan2(p.y, p.x);
-    var d = abs(r - 0.42);
-    if (a > 2.4 || a < -2.9) { d = 1.0; }
-    let tip = vec2f(cos(2.4), sin(2.4)) * 0.42;
-    d = min(d, min(sdSeg(p, tip, tip + vec2f(0.24, 0.05)), sdSeg(p, tip, tip + vec2f(0.02, -0.25))));
-    return d;
-  }
-  if (kind == 2) {        // Hush: an hourglass
-    var d = sdSeg(p, vec2f(-0.3, 0.42), vec2f(0.3, 0.42));
-    d = min(d, sdSeg(p, vec2f(-0.3, -0.42), vec2f(0.3, -0.42)));
-    d = min(d, sdSeg(p, vec2f(-0.26, 0.4), vec2f(0.26, -0.4)));
-    d = min(d, sdSeg(p, vec2f(0.26, 0.4), vec2f(-0.26, -0.4)));
-    return d;
-  }
-  if (kind == 3) {        // Second Sight: an eye
-    let up = abs(length(p - vec2f(0.0, -0.36)) - 0.62);
-    let dn = abs(length(p - vec2f(0.0, 0.36)) - 0.62);
-    var lid = min(select(1.0, up, p.y > 0.0), select(1.0, dn, p.y < 0.0));
-    if (abs(p.x) > 0.5) { lid = 1.0; }
-    return min(lid, abs(length(p) - 0.13));
-  }
-  // Unravel: an eight-rayed star
+// --- the fire pearl's starburst (in the pearl's face, unit radius): eight fine rays round an ember
+fn fireRays(p: vec2f) -> f32 {
   let a = atan2(p.y, p.x);
   let r = length(p);
-  let k = abs(fract(a / (TAU / 8.0)) - 0.5) * (TAU / 8.0);
-  return min(abs(r * sin(k)) + max(r - 0.48, 0.0) * 2.0, abs(r - 0.12));
+  let k = abs(fract(a / (TAU / 8.0) + 0.5) - 0.5) * (TAU / 8.0);
+  // rays taper outward, from the ember's edge to half the radius
+  let w = r * sin(k) - 0.035 * (1.0 - smoothstep(0.16, 0.55, r));
+  return max(w, max(0.17 - r, r - 0.55));
+}
+
+// --- the rainbow pearl: six jewel stripes twisted round it, meeting in soft white at the poles
+const RAINBOW = array<vec3f, 6>(
+  vec3f(0.85, 0.02, 0.06),  // ruby
+  vec3f(1.0, 0.40, 0.0),    // topaz
+  vec3f(0.95, 0.75, 0.02),  // citrine
+  vec3f(0.0, 0.5, 0.1),     // emerald
+  vec3f(0.02, 0.12, 1.0),   // sapphire
+  vec3f(0.48, 0.02, 1.0),   // amethyst
+);
+fn rainbow(No: vec3f, aa: f32) -> vec3f {
+  let pxy = length(No.xy);
+  let u = atan2(No.y, No.x) / TAU + No.z * 0.45 + 0.5;
+  let f = fract(u) * 6.0;
+  let k0 = u32(floor(f)) % 6u;
+  let k1 = (k0 + 1u) % 6u;
+  // a pixel spans more of a stripe toward the poles
+  let e = clamp(aa * 6.0 / (TAU * max(pxy, 0.08)), 0.03, 0.5);
+  var col = mix(RAINBOW[k0], RAINBOW[k1], smoothstep(1.0 - e, 1.0, fract(f)));
+  return mix(col, vec3f(0.85, 0.83, 0.8), smoothstep(0.88, 0.99, abs(No.z)));
 }
 
 // --- colour patterns, so every colour can be told at a glance (uv: a hemisphere of the pearl, unit radius)
@@ -140,9 +144,12 @@ struct FOut { @location(0) color: vec4f, @builtin(frag_depth) depth: f32 };
   let r2 = dot(lp, lp);
   let r = sqrt(r2);
   let ci = u32(i.a.x + 0.5) % 6u;
-  let glowC = PEARL_GLOW[ci];
-  let throb = F.time.y;
   let flags = i.a.w;
+  let wild = hasFlag(flags, 16u);
+  let fire = i.a.y > 0.5;
+  // (a rainbow pearl's own light is white)
+  let glowC = select(PEARL_GLOW[ci], vec3f(1.0, 0.93, 0.86), wild);
+  let throb = F.time.y;
   let alpha = i.e.x;
   if (hasFlag(flags, 1u)) {
     let cov = textureLoad(boardMat, vec2i(i.pos.xy), 0).z;
@@ -153,11 +160,11 @@ struct FOut { @location(0) color: vec4f, @builtin(frag_depth) depth: f32 };
   if (r > 1.0 + aaW) {
     // aura: the pearl's own light on the air (additive: alpha 0, premultiplied)
     let k = (r - 1.0) / (MARGIN - 1.0);
-    let charm = i.a.y;
     var aura = glowC * (0.05 + 0.06 * throb + 0.9 * i.a.z) * exp(-k * 5.0) * (1.0 - k);
-    if (charm > 0.5) {
-      let pulse = 0.75 + 0.25 * sin(F.time.x * 2.0 + i.e.z * 10.0);
-      aura += vec3f(1.0, 0.85, 0.5) * 0.45 * pulse * exp(-k * 3.0) * (1.0 - k) * min(1.0, i.e.y * 4.0);
+    if (fire) {
+      // a warm glow round a fire pearl, breathing slowly (it never flickers)
+      let breathe = 0.8 + 0.2 * sin(F.time.x * 1.6 + i.e.z * 10.0);
+      aura += vec3f(1.0, 0.5, 0.18) * 0.3 * breathe * exp(-k * 3.0) * (1.0 - k);
     }
     if (hasFlag(flags, 2u)) { aura *= 0.0; }
     if (hasFlag(flags, 8u)) { aura *= 0.5; }
@@ -181,9 +188,10 @@ struct FOut { @location(0) color: vec4f, @builtin(frag_depth) depth: f32 };
   let uvO = select(vec2f(0.0), No.xy / max(pxy, 1e-5) * fromPole, pxy > 1e-5);
   // toward the rim a pixel spans more of the surface
   let aaP = aaW * 1.6 / max(NdV, 0.2);
-  let patK = select(1.0, 0.45, i.a.y > 0.5);
-  let pat = pearlPattern(ci, uvO, aaP) * patK;
+  let patK = select(1.0, 0.7, fire);
+  let pat = select(pearlPattern(ci, uvO, aaP) * patK, 0.0, wild);
   body = mix(body, PEARL_INK[ci], pat * 0.8);
+  if (wild) { body = rainbow(No, aaP); }
   // how much of a jewel this is: the coloured ones keep their hue through the luster; white and black stay pearls
   let bmax = max(body.r, max(body.g, body.b));
   let bmin = min(body.r, min(body.g, body.b));
@@ -243,23 +251,21 @@ struct FOut { @location(0) color: vec4f, @builtin(frag_depth) depth: f32 };
   c += film * over * pow(1.0 - NdV, 1.4) * mix(0.12, 0.06, jewel) * (0.7 + 0.3 * throb);
   c += film * mix(0.03, 0.012, jewel) * (0.5 + 0.5 * sin(F.time.x * 0.7 + seed * 20.0));
   // the black pearl's gold flecks catch the light
-  if (ci == 5u) { c += PEARL_INK[5] * pat * (0.1 + 0.08 * sin(F.time.x * 2.0 + seed * 30.0)); }
+  if (ci == 5u && !wild) { c += PEARL_INK[5] * pat * (0.1 + 0.08 * sin(F.time.x * 2.0 + seed * 30.0)); }
   // a flare of inner light (melting, combos) and the insert ripple
   c += gcol * i.a.z * (0.5 + 0.5 * NdV) * 1.4;
   c += vec3f(1.0, 0.95, 0.85) * i.e.w * 0.25 * (1.0 - NdV);
 
-  // charm sigil, engraved in light
-  let charm = i32(i.a.y + 0.5);
-  if (charm > 0) {
-    let life = i.e.y;
-    // (a fading charm dims slowly; nothing flickers)
-    let flick = select(1.0, 0.7 + 0.3 * sin(F.time.x * 3.0), life < 0.25);
-    let ang = F.time.x * 0.6;
-    let sp2 = mat2x2f(cos(ang), sin(ang), -sin(ang), cos(ang)) * lp / 0.86;
-    let d = sigil(charm, sp2);
-    let ink = 1.0 - smoothstep(0.035, 0.07 + aaW * 2.0, d);
-    c = mix(c, c * 0.35, 0.5 * (1.0 - smoothstep(0.0, 0.2, d)));
-    c += vec3f(1.0, 0.82, 0.45) * ink * 3.0 * flick;
+  // the fire pearl: an ember at its heart and a still starburst of light round it
+  if (fire) {
+    let fp = lp / 0.86;
+    let d = fireRays(fp);
+    let ray = 1.0 - smoothstep(-aaW, aaW + 0.01, d);
+    let er = length(fp);
+    let ember = exp(-er * er / 0.022);
+    c = mix(c, c * 0.4, 0.55 * (1.0 - smoothstep(0.1, 0.6, er)));
+    c += vec3f(1.0, 0.5, 0.16) * ray * 1.7;
+    c += vec3f(1.0, 0.3, 0.05) * ember * 1.6 + vec3f(1.0, 0.85, 0.6) * exp(-er * er / 0.004) * 1.2;
   }
   // one notch richer: the jewels' colour pushed away from grey
   let lum = dot(c, vec3f(0.2126, 0.7152, 0.0722));
@@ -355,14 +361,14 @@ export class Pearls {
 
   begin() { this.count = 0; }
 
-  push(x: number, y: number, z: number, r: number, q: ArrayLike<number>, color: number, charm: number, glow: number, flags: number,
-    alpha = 1, charmLife = 1, seed = 0, emph = 0) {
+  push(x: number, y: number, z: number, r: number, q: ArrayLike<number>, color: number, sigil: number, glow: number, flags: number,
+    alpha = 1, spare = 1, seed = 0, emph = 0) {
     if (this.count >= MAX_PEARLS) return;
     const o = this.count++ * INSTANCE_FLOATS, d = this.data;
     d[o] = x; d[o + 1] = y; d[o + 2] = z; d[o + 3] = r;
     d[o + 4] = q[0]; d[o + 5] = q[1]; d[o + 6] = q[2]; d[o + 7] = q[3];
-    d[o + 8] = color; d[o + 9] = charm; d[o + 10] = glow; d[o + 11] = flags;
-    d[o + 12] = alpha; d[o + 13] = charmLife; d[o + 14] = seed; d[o + 15] = emph;
+    d[o + 8] = color; d[o + 9] = sigil; d[o + 10] = glow; d[o + 11] = flags;
+    d[o + 12] = alpha; d[o + 13] = spare; d[o + 14] = seed; d[o + 15] = emph;
   }
 
   upload(matView: GPUTextureView) {

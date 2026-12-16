@@ -3,12 +3,12 @@
 import { resizeGpu, type Gpu } from './gpu/device';
 import { Input } from './input';
 import { Renderer, type View } from './render/renderer';
-import { CHARM_INFO, LEVELS } from './sim/levels';
+import { LEVELS, SPECIAL_INFO, type Special } from './sim/levels';
 import { PEARL_D } from './sim/path';
 
 /** The preview pearl at the end of the aim line: a small copy of the one in the clasp. */
 const TIP_R = PEARL_D / 2 * 0.6;
-import { CLASP_R, CHARM_LIFE, DT, Sim, type SimEvent } from './sim/sim';
+import { CLASP_R, DT, Sim, type SimEvent } from './sim/sim';
 import { MELT_DUR } from './render/melt';
 import { spellLevel } from './render/spell';
 import { Hud, roman, type Settings } from './ui/hud';
@@ -23,6 +23,7 @@ import { ordinal } from './ui/hud';
 import { Chimes, type ChimeKind } from './audio/chime';
 
 const PALETTE_CSS = ['#fff4e6', '#ffa41f', '#3fe070', '#6a8cff', '#c27aff', '#7ff0c8'];
+const PEARL_RGB: Array<[number, number, number]> = [[1, 0.95, 0.88], [1, 0.62, 0.2], [0.3, 0.9, 0.45], [0.42, 0.55, 1], [0.76, 0.48, 1], [0.5, 0.95, 0.8]];
 
 const store = {
   get<T>(k: string, d: T): T { try { const v = localStorage.getItem(k); return v ? { ...d, ...JSON.parse(v) } : d; } catch { return d; } },
@@ -89,6 +90,8 @@ export class Game {
   freezeAt: number | null = null;
   /** Debug: freeze `sec` seconds after the clear that reaches combo stage `combo`. */
   private freezeAfterClear: { sec: number; combo: number } | null = null;
+  /** Special pearls already explained in this game (each is explained the first time it comes). */
+  private explained = new Set<Special>();
 
   constructor(private gpu: Gpu, hudRoot: HTMLElement, seed: number) {
     this.settings = store.get<Settings>('pearls.settings', { guide: 'subtle', sound: true });
@@ -116,7 +119,6 @@ export class Game {
       aim: (a) => this.sim.setAim(a),
       getAim: () => this.sim.aim,
       fire: () => { if (!this.paused && !this.hud.modalOpen) this.sim.fire(); },
-      swap: () => { if (!this.paused && !this.hud.modalOpen) this.sim.swap(); },
       pause: () => { if (this.hud.modalOpen) return; this.paused = true; this.hud.showPause(); },
       gesture: () => this.onGesture?.(),
     });
@@ -130,6 +132,7 @@ export class Game {
   begin(level: number) {
     this.hud.close();
     this.records.startRun(level);
+    this.explained.clear();
     this.sim.newGame(level);
     this.lastScore = this.lastLevelScore = -1;
     this.paused = false;
@@ -245,7 +248,6 @@ export class Game {
     }
     if (!sim.canFire()) return;
     const c = choose(sim, this.botRng, 90);
-    if (c.swap) sim.swap();
     sim.setAim(c.angle);
     sim.fire();
   }
@@ -253,12 +255,15 @@ export class Game {
   private guide(): View['guide'] {
     const sim = this.sim;
     if (sim.phase !== 'play' || this.paused) return null;
-    const seer = sim.effects.seer > 0;
-    const mode = seer ? 'full' : this.settings.guide;
+    const mode = this.settings.guide;
     if (mode === 'off') return null;
     const touch = this.input.pointerType !== 'mouse';
-    if (touch && !this.input.aiming && !seer) return null;
+    if (touch && !this.input.aiming) return null;
     const hit = sim.probe(sim.aim);
+    // a rainbow pearl shows the colour it would take
+    const wild = sim.ammoKind[0] === 'wild';
+    let color = sim.ammo[0];
+    if (hit && wild) color = sim.strands[hit.strand].pearls[hit.index].color;
     const dx = Math.cos(sim.aim), dy = Math.sin(sim.aim);
     const x0 = dx * CLASP_R * 1.15, y0 = dy * CLASP_R * 1.15;
     let far = hit ? hit.dist : 1.5;
@@ -274,7 +279,7 @@ export class Game {
       tip = { x: dx * far, y: dy * far, r: TIP_R };
     }
     const strength = mode === 'full' ? 1 : 0.7;
-    const g: NonNullable<View['guide']> = { x0, y0, x1: dx * far, y1: dy * far, strength, tip };
+    const g: NonNullable<View['guide']> = { x0, y0, x1: dx * far, y1: dy * far, strength, tip, color, wild: wild && !hit };
     if (hit && (mode === 'full')) {
       const st = sim.strands[hit.strand];
       const p = st.pearls[hit.index];
@@ -309,24 +314,37 @@ export class Game {
         if (e.cause === 'combo') this.renderer.spells.add(e.pearls, e.combo, this.view.t);
         const fz = this.freezeAfterClear;
         if (fz && e.combo >= fz.combo) { this.freezeAt = this.view.t + fz.sec; this.freezeAfterClear = null; }
-        const text = e.combo > 1 ? `×${e.combo}  +${e.score}` : `+${e.score}`;
-        this.hud.float(L, e.x, e.y, text, PALETTE_CSS[e.pearls[0]?.color ?? 0], e.combo > 1);
-        if (e.combo > 1) { this.view.comboFlash = 1; this.hud.bonus(e.score, e.combo); }
+        // each stage of a chain floats up its multiplier, larger with every stage
+        if (e.combo > 1) {
+          this.hud.multiplier(L, e.x, e.y, e.combo, e.score);
+          this.view.comboFlash = 1;
+          this.hud.bonus(e.score, e.combo);
+        } else this.hud.float(L, e.x, e.y, `+${e.score}`, PALETTE_CSS[e.pearls[0]?.color ?? 0]);
         this.onRecords(this.records.chain(e.combo, sim.levelIdx));
         break;
       }
       case 'gap':
         this.hud.float(L, e.x, e.y + 0.08, `${e.count > 1 ? `Double ` : ''}gap +${e.score}`, '#e8c170');
         break;
-      case 'charmSpawn':
-        this.burst(e.x, e.y, PEARL_D * 2, [1, 0.85, 0.5], 0.5, 1.0);
+      case 'chain':
+        this.hud.chain(L, e.x, e.y, e.stages, e.bonus);
+        this.hud.bonus(e.bonus, e.stages);
         break;
-      case 'charm': {
-        const info = CHARM_INFO[e.kind];
-        this.hud.announce(info.name, info.gloss);
-        this.burst(e.x, e.y, PEARL_D * 3, [1, 0.8, 0.45], 0.8, 1.3);
+      case 'special':
+        // the first time each kind comes in a game, say what it does
+        if (!this.explained.has(e.kind)) {
+          this.explained.add(e.kind);
+          const info = SPECIAL_INFO[e.kind];
+          this.hud.announce(info.name, info.gloss);
+        }
         break;
-      }
+      case 'wild':
+        this.burst(e.x, e.y, PEARL_D * 1.6, PEARL_RGB[e.color], 0.45, 0.7);
+        break;
+      case 'burst':
+        // a warm, soft ring: the fire pearl's burst (no flash)
+        this.burst(e.x, e.y, PEARL_D * 2.6, [1, 0.55, 0.25], 0.7, 0.9);
+        break;
       case 'seal':
         this.hud.announce('Sealed', 'the source is closed — clear the strand');
         for (const st of sim.strands) this.burst(st.path.x[0], st.path.y[0], PEARL_D * 3, [1, 0.8, 0.4], 0.7, 1.5);
@@ -391,7 +409,8 @@ export class Game {
    *   combo[@k]        a clear that pulls back into two more (chain reaction); k: seconds after the last stage
    *   cascade[@k[:n]]  a five-stage chain reaction; k: seconds after stage n (default the last)
    *   nearGoal[@sec]   the lead pearl at the abyss (danger)
-   *   charms           all four charm pearls in a strand
+   *   specials         a rainbow pearl in the clasp, a fire pearl next, two armed fire pearls in the strand
+   *   fire[@k]         a fire pearl melts with its set and bursts, joining two that match (a chain); k: seconds
    */
   scenario(name: string, seed = 1) {
     const [base, arg] = name.split('@');
@@ -448,14 +467,22 @@ export class Game {
         others(0, 34, 0.94);
         if (Number.isFinite(k)) this.freezeAt = this.view.t + k;
         break;
-      case 'charms': {
+      case 'specials': {
         others(0, 24, 0.6);
         const ps = sim.strands[0].pearls;
-        (['rewind', 'stasis', 'seer', 'unravel'] as const).forEach((c, i) => { const p = ps[4 + i * 5]; p.charm = c; p.charmT = CHARM_LIFE; });
+        ps[6].fire = true; ps[15].fire = true;
+        sim.ammoKind = ['wild', 'fire'];
         break;
       }
+      case 'fire':
+        // 3 3 | 0 0 (fire 0 joins) | 1 | ... the burst takes a 1 on each side, and the 3s meet the 3: a chain
+        fill(0, 0.45, [0, 2, 3, 3, 1, 0, 0, 1, 3, 2, 1, 0, 2, 1]);
+        others(1, 14, 0.4);
+        sim.insertColor(0, 6, true, 0, 0, 'fire');
+        if (Number.isFinite(k)) this.freezeAfterClear = { sec: k, combo: 1 };
+        break;
       default:
-        throw new Error(`unknown scenario '${name}': strand[@level] melt[@k] combo[@k] cascade[@k] nearGoal[@sec] charms`);
+        throw new Error(`unknown scenario '${name}': strand[@level] melt[@k] combo[@k] cascade[@k] nearGoal[@sec] specials fire[@k]`);
     }
     return { scenario: name, ...sim.snapshot() };
   }

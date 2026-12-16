@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Path, PEARL_D, PEARL_R, arc } from '../src/sim/path';
 import { TRACKS, buildTrack } from '../src/sim/tracks';
 import { LEVELS } from '../src/sim/levels';
-import { DT, INSERT_TIME, Sim, type SimEvent } from '../src/sim/sim';
+import { CHAIN_BONUS, DT, INSERT_TIME, PEARL_POINTS, Sim, type SimEvent } from '../src/sim/sim';
 
 const steps = (sim: Sim, seconds: number) => { for (let i = 0; i < Math.round(seconds / DT); i++) sim.step(); };
 const drain = (sim: Sim): SimEvent[] => sim.events.splice(0);
@@ -255,38 +255,107 @@ describe('turns', () => {
     expect(sim.stats.clears).toBe(1);
     expect(rear.s).toBeCloseTo(s0, 6);
   });
+});
 
-  it('Hush rests the strand through three turns that would have advanced it', () => {
-    const sim = new Sim({ seed: 14 });
-    settle(sim);
-    sim.effects.stasis = 3;
-    const rear = sim.strands[0].pearls[0], s0 = rear.s;
-    for (let i = 0; i < 3; i++) { sim.insertColor(0, 8 + i * 3, true, 9 + i); settle(sim); }
-    expect(rear.s).toBeCloseTo(s0, 6);
-    expect(sim.effects.stasis).toBe(0);
-    sim.insertColor(0, 8, true, 9);
-    settle(sim);
-    expect(rear.s - s0).toBeGreaterThan(0.5 * PEARL_D);
+describe('special pearls', () => {
+  it('a rainbow pearl takes the colour of the pearl it touches, and can make a set', () => {
+    const sim = still();
+    sim.setPearls(0, [1, 3, 3, 2], 2);
+    drain(sim);
+    sim.insertColor(0, 2, true, 0, 0, 'wild');
+    expect(sim.strands[0].pearls[3].color).toBe(3);
+    steps(sim, INSERT_TIME + 0.05);
+    const ev = drain(sim);
+    expect(ev.some((e) => e.type === 'wild' && e.color === 3)).toBe(true);
+    expect(colors(sim)).toBe('12');
   });
 
-  it('Ebb draws rear pearls back into the shell, and they come out again first', () => {
-    const sim = new Sim({ seed: 15 });
-    settle(sim);
-    const st = sim.strands[0];
-    const rearColors = st.pearls.slice(0, 4).map((p) => p.color);
-    const n = st.pearls.length;
-    st.advanceLeft = -3 * PEARL_D;
-    sim.turn = 'advance';
-    settle(sim);
-    expect(st.backlog.length).toBeGreaterThan(0);
-    expect(st.pearls.length).toBeLessThan(n);
-    const back = st.backlog.length;
-    st.advanceLeft = 6 * PEARL_D;
-    sim.turn = 'advance';
-    settle(sim);
-    expect(st.backlog.length).toBe(0);
-    expect(st.pearls.slice(st.pearls.length - n, st.pearls.length - n + back).length).toBe(back);
-    expect(st.pearls.map((p) => p.color).slice(0, 8)).toEqual(expect.arrayContaining(rearColors.slice(0, back)));
+  it('a fire pearl in a melting set takes one more pearl from each side', () => {
+    const sim = still();
+    sim.setPearls(0, [2, 1, 0, 0, 4, 3], 2);
+    drain(sim);
+    sim.insertColor(0, 3, true, 0, 0, 'fire');
+    steps(sim, INSERT_TIME + 0.05);
+    const ev = drain(sim);
+    const clear = ev.find((e) => e.type === 'clear');
+    expect(clear && clear.type === 'clear' && clear.pearls.length).toBe(5);
+    expect(clear && clear.type === 'clear' && clear.pearls.filter((p) => p.burst).map((p) => p.color)).toEqual([1, 4]);
+    expect(ev.some((e) => e.type === 'burst')).toBe(true);
+    expect(colors(sim)).toBe('23');
+  });
+
+  it("a fire pearl's burst can make a chain where there was none, or part one that would have been", () => {
+    // 3 3 1 [0 0 +fire 0] 1 3: plain, the 1s meet (two only, no chain); fire takes the 1s, the 3s meet: a chain
+    const made = still();
+    made.setPearls(0, [3, 3, 1, 0, 0, 1, 3, 2], 2);
+    drain(made);
+    made.insertColor(0, 4, true, 0, 0, 'fire');
+    steps(made, 4);
+    expect(drain(made).filter((e) => e.type === 'clear').map((e) => e.type === 'clear' && e.combo)).toEqual([1, 2]);
+    expect(colors(made)).toBe('2');
+
+    // 2 1 1 [0 0 +fire 0] 1 2: plain, the 1s would meet as three and chain; fire takes a 1 on each side: no chain
+    const parted = still();
+    parted.setPearls(0, [2, 1, 1, 0, 0, 1, 2, 4], 2);
+    drain(parted);
+    parted.insertColor(0, 4, true, 0, 0, 'fire');
+    steps(parted, 4);
+    expect(drain(parted).filter((e) => e.type === 'clear').length).toBe(1);
+    expect(colors(parted)).toBe('2124');
+  });
+
+  it('an armed fire pearl that made no set stays in the strand', () => {
+    const sim = still();
+    sim.setPearls(0, [1, 2, 3], 2);
+    sim.insertColor(0, 1, true, 4, 0, 'fire');
+    steps(sim, INSERT_TIME + 0.05);
+    expect(sim.strands[0].pearls.map((p) => p.fire)).toEqual([false, false, true, false]);
+  });
+
+  it('special pearls come to the next slot on levels that have them, deterministically', () => {
+    const run = () => {
+      const sim = still();
+      sim.level = { ...sim.level, specialEvery: 4, specials: ['wild', 'fire'] };
+      sim.setPearls(0, [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3], 2);
+      const seen: string[] = [];
+      for (let i = 0; i < 40; i++) {
+        sim.reload = 0; sim.turn = 'aim'; sim.setAim(-Math.PI / 2); sim.fire(); sim.shots = [];
+        seen.push(sim.ammoKind[1] ?? '-');
+      }
+      return seen;
+    };
+    const a = run();
+    expect(a.filter((k) => k !== '-').length).toBeGreaterThan(4);
+    expect(a).toEqual(run());
+  });
+});
+
+describe('scoring', () => {
+  it('multiplies each chain stage and pays a chain bonus when the chain ends', () => {
+    const sim = still();
+    sim.setPearls(0, [2, 1, 1, 0, 0, 1, 3], 2);
+    drain(sim);
+    const s0 = sim.score;
+    sim.insertColor(0, 4, true, 0);
+    steps(sim, 3);
+    const ev = drain(sim);
+    const clears = ev.flatMap((e) => (e.type === 'clear' ? [e] : []));
+    expect(clears.map((c) => c.score)).toEqual([3 * PEARL_POINTS, 3 * PEARL_POINTS * 2]);
+    const chain = ev.find((e) => e.type === 'chain');
+    expect(chain && chain.type === 'chain' && chain.stages).toBe(2);
+    expect(chain && chain.type === 'chain' && chain.bonus).toBe(CHAIN_BONUS);
+    expect(sim.score - s0).toBe(3 * PEARL_POINTS + 6 * PEARL_POINTS + CHAIN_BONUS);
+  });
+
+  it('a set on its own earns only its pearls (and no chain bonus)', () => {
+    const sim = still();
+    sim.setPearls(0, [1, 0, 0, 2], 2);
+    drain(sim);
+    sim.insertColor(0, 2, true, 0);
+    steps(sim, 2);
+    const ev = drain(sim);
+    expect(ev.some((e) => e.type === 'chain')).toBe(false);
+    expect(sim.score).toBe(3 * PEARL_POINTS);
   });
 });
 
@@ -307,7 +376,6 @@ describe('ammo and determinism', () => {
       for (let i = 0; i < 120 * 20; i++) {
         if (i % 50 === 0) sim.setAim((i / 50) * 0.7);
         if (i % 50 === 10) sim.fire();
-        if (i % 333 === 0) sim.swap();
         sim.step();
       }
       return JSON.stringify(sim.snapshot());

@@ -4,14 +4,15 @@
 
 import type { Gpu } from '../gpu/device';
 import { PEARL_R } from '../sim/path';
-import { CHARM_LIFE, type Sim } from '../sim/sim';
+import type { Sim } from '../sim/sim';
+import type { Special } from '../sim/levels';
 import { Board } from './board';
 import { Fixtures, FX } from './fixtures';
 import { NEXT_AT, NEXT_R, computeLayout, type Insets, type Layout } from './layout';
 import type { Field } from '../sim/tracks';
 import { MagicFx } from './magic';
 import { Melt } from './melt';
-import { FLAG_AMMO, FLAG_CLIP, FLAG_GHOST, FLAG_PREVIEW, Pearls } from './pearls';
+import { FLAG_AMMO, FLAG_CLIP, FLAG_GHOST, FLAG_PREVIEW, FLAG_WILD, Pearls, SIGIL_FIRE } from './pearls';
 import { Post } from './post';
 import { ComboFx } from './spell';
 import { FRAME_FLOATS, FX_LEVEL } from './wgsl';
@@ -40,7 +41,8 @@ export interface View {
   intro: number;
   bursts: Burst[];
   ripples: Ripple[];
-  guide: { x0: number; y0: number; x1: number; y1: number; strength: number; ghost?: { x: number; y: number }; tip?: { x: number; y: number; r: number } } | null;
+  /** color: what the shot would set (a rainbow pearl shows the colour it would take); wild: still a rainbow (no hit). */
+  guide: { x0: number; y0: number; x1: number; y1: number; strength: number; color: number; wild: boolean; ghost?: { x: number; y: number }; tip?: { x: number; y: number; r: number } } | null;
   ammoSpin: number;
   comboFlash: number;
 }
@@ -127,12 +129,11 @@ export class Renderer {
     const sa = t * 0.31;
     f.set([0.72 * Math.cos(sa), 0.72 * Math.sin(sa), 0.3, 0.5 + 0.45 * v.throb], 32);
     f.set([0.85, 0.5, 1.0, 1], 36);
-    const fx = sim.effects;
-    f.set([Math.min(1, fx.seer), Math.min(1, fx.stasis), Math.min(1, fx.rewind * 2), sim.sealed ? 1 : 0], 40);
+    f.set([0, 0, 0, sim.sealed ? 1 : 0], 40);
     f.set([Math.min(1, sim.gauge / sim.level.quota), v.comboFlash, sim.aim, sim.canFire() ? 1 : 0], 44);
     this.device.queue.writeBuffer(this.frameBuf, 0, f);
 
-    // board glows: each goal's violet maw (stronger with that strand's danger), and the clasp
+    // board glows: each goal's violet maw (steadily stronger with that strand's danger, never pulsing), and the clasp
     const g = new Float32Array(6 * 8 + 4);
     let n = 0;
     for (const st of sim.strands) {
@@ -140,7 +141,7 @@ export class Renderer {
       const p = st.path;
       const lead = st.pearls[st.pearls.length - 1];
       const dz = lead ? Math.max(0, (lead.s / p.length - 0.6) / 0.4) : 0;
-      g.set([p.x[p.n - 1], p.y[p.n - 1], 0.1, 0.18, 0.55, 0.2, 1.0, 0.08 + 0.7 * dz * dz * (0.8 + 0.2 * Math.sin(t * 2.5))], n * 8);
+      g.set([p.x[p.n - 1], p.y[p.n - 1], 0.1, 0.18, 0.55, 0.2, 1.0, 0.08 + 0.5 * dz * dz], n * 8);
       n++;
     }
     // the clasp's light takes the colour of the pearl it holds, faintly
@@ -155,7 +156,9 @@ export class Renderer {
     const P = this.pearls;
     P.begin();
     const R = PEARL_R;
-    const CHARM_IDX = { rewind: 1, stasis: 2, seer: 3, unravel: 4 } as const;
+    // a special pearl in the clasp, the next slot or flying: a rainbow's stripes, a fire pearl's ember
+    const wildF = (k: Special | null) => (k === 'wild' ? FLAG_WILD : 0);
+    const sig = (k: Special | null) => (k === 'fire' ? SIGIL_FIRE : 0);
     for (const st of sim.strands) {
       const path = st.path, Lp = path.length, ps = st.pearls;
       // ripples: a pulse of light travelling out from the inserted pearl, a pearl every 1/22 s
@@ -175,29 +178,31 @@ export class Renderer {
         const toGoal = Math.max(0, Math.min(1, (Lp - p.s) / (1.4 * R)));
         const rad = R * (0.35 + 0.65 * toGoal);
         const flags = path.cover(p.s) > 0 ? FLAG_CLIP : 0;
-        P.push(p.x, p.y, p.z, rad, p.q, p.color, p.charm ? CHARM_IDX[p.charm] : 0,
-          (p.glow * 0.6 + rip * 0.35) * FX_LEVEL, flags, toGoal, p.charm ? p.charmT / CHARM_LIFE : 1, (p.id * 0.618) % 1, Math.min(1, rip));
+        P.push(p.x, p.y, p.z, rad, p.q, p.color, p.fire ? SIGIL_FIRE : 0,
+          (p.glow * 0.6 + rip * 0.35) * FX_LEVEL, flags, toGoal, 1, (p.id * 0.618) % 1, Math.min(1, rip));
       }
     }
     // pearls of a cleared run: a flare of inner light, then they slump and sink into the puddle
     for (const { p, k } of this.melt.spheres(v.t)) {
       const flare = smooth(0, 0.16, k), slump = smooth(0.14, 0.48, k);
       P.push(p.x, p.y, p.z * (1 - slump) - R * 0.5 * slump, R * (1 + 0.04 * flare - 0.5 * slump), p.q, p.color,
-        p.charm ? CHARM_IDX[p.charm] : 0, 0.1 + 1.3 * FX_LEVEL * flare * (1 - 0.5 * slump), FLAG_CLIP, 1 - smooth(0.24, 0.48, k), 1, 0.3, flare);
+        p.fire ? SIGIL_FIRE : 0, 0.1 + 1.3 * FX_LEVEL * flare * (1 - 0.5 * slump), FLAG_CLIP, 1 - smooth(0.24, 0.48, k), 1, 0.3, flare);
     }
-    for (const sh of sim.shots) P.push(sh.x, sh.y, R * 0.35, R, sh.q, sh.color, 0, 0.35, 0, 1, 1, (sh.id * 0.618) % 1, 0.5);
+    for (const sh of sim.shots) P.push(sh.x, sh.y, R * 0.35, R, sh.q, sh.color, sig(sh.special), 0.35, wildF(sh.special), 1, 1, (sh.id * 0.618) % 1, 0.5);
     // the pearl in the clasp, and the next one riding behind it
     const a = sim.aim;
     const spin = v.ammoSpin;
     const qa = [Math.sin(spin) * 0.6, Math.cos(spin * 0.7) * 0.3, Math.sin(spin * 0.5) * 0.4, Math.cos(spin)];
     const ql = Math.hypot(...qa);
     const ready = this.ready;
-    P.push(0, 0, R * 0.3, R * 0.98 * (0.6 + 0.4 * ready), qa.map((x) => x / ql), sim.ammo[0], 0, 0.02 * v.throb, FLAG_AMMO, 1, 1, 0.37, 0);
+    const [k0, k1] = sim.ammoKind;
+    P.push(0, 0, R * 0.3, R * 0.98 * (0.6 + 0.4 * ready), qa.map((x) => x / ql), sim.ammo[0], sig(k0), 0.02 * v.throb, FLAG_AMMO | wildF(k0), 1, 1, 0.37, 0);
     // (half again as big as it was, and set just outside the gauge ring)
-    P.push(-Math.cos(a) * NEXT_AT, -Math.sin(a) * NEXT_AT, R * 0.2, NEXT_R, [0, 0, 0, 1], sim.ammo[1], 0, 0.05, 0, 1, 1, 0.71, 0);
+    P.push(-Math.cos(a) * NEXT_AT, -Math.sin(a) * NEXT_AT, R * 0.2, NEXT_R, [0, 0, 0, 1], sim.ammo[1], sig(k1), 0.05, wildF(k1), 1, 1, 0.71, 0);
     // where the aim line meets the strand: a small copy of the pearl in the clasp, turned the same way
-    if (v.guide?.tip) P.push(v.guide.tip.x, v.guide.tip.y, R * 0.3, v.guide.tip.r, qa.map((x) => x / ql), sim.ammo[0], 0, 0.03, FLAG_PREVIEW, 1, 1, 0.37, 0);
-    if (v.guide?.ghost) P.push(v.guide.ghost.x, v.guide.ghost.y, R * 0.2, R * 0.9, [0, 0, 0, 1], sim.ammo[0], 0, 0.4, FLAG_GHOST, 0.45, 1, 0.5, 0);
+    // (a rainbow pearl's preview already wears the colour it would take)
+    if (v.guide?.tip) P.push(v.guide.tip.x, v.guide.tip.y, R * 0.3, v.guide.tip.r, qa.map((x) => x / ql), v.guide.color, sig(k0), 0.03, FLAG_PREVIEW, 1, 1, 0.37, 0);
+    if (v.guide?.ghost) P.push(v.guide.ghost.x, v.guide.ghost.y, R * 0.2, R * 0.9, [0, 0, 0, 1], v.guide.color, 0, 0.4, FLAG_GHOST, 0.45, 1, 0.5, 0);
 
     const X = this.fixtures;
     X.begin();
@@ -217,10 +222,10 @@ export class Renderer {
       const l = Math.hypot(sh.dx, sh.dy) || 1, dx = sh.dx / l, dy = sh.dy / l;
       const len = Math.min(sh.dist, R * 8);
       if (len < R) continue;
-      X.push(FX.trail, sh.x - dx * len, sh.y - dy * len, R * 0.55, [sh.x - dx * R * 0.4, sh.y - dy * R * 0.4, 1, 0], [sh.color, 0, 0, 0]);
+      X.push(FX.trail, sh.x - dx * len, sh.y - dy * len, R * 0.55, [sh.x - dx * R * 0.4, sh.y - dy * R * 0.4, 1, 0], [sh.special === 'wild' ? 0 : sh.color, 0, 0, 0]);
     }
     X.push(FX.clasp, 0, 0, R * 2.9, [sim.aim, Math.min(1, sim.gauge / sim.level.quota), sim.sealed ? 1 : 0, ready]);
-    if (v.guide) X.push(FX.guide, v.guide.x0, v.guide.y0, R * 0.7, [v.guide.x1, v.guide.y1, sim.effects.seer > 0 ? 1 : 0, v.guide.strength], [sim.ammo[0], 0, 0, 0]);
+    if (v.guide) X.push(FX.guide, v.guide.x0, v.guide.y0, R * 0.7, [v.guide.x1, v.guide.y1, 0, v.guide.strength], [v.guide.wild ? 0 : v.guide.color, 0, 0, 0]);
     for (const b of v.bursts) {
       const k = (v.t - b.t0) / b.dur;
       if (k < 0 || k > 1) continue;

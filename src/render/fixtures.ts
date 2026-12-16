@@ -1,8 +1,8 @@
 // Fixtures drawn as instanced quads with analytic shapes:
-//   vortex  — the goal: a violet abyss (le gouffre) with a gilt mouth, swirling faster with danger
+//   vortex  — the goal: a still whirlpool going down into a black throat, with a gilt mouth
 //   shell   — the source: a gilded scallop (coquille Saint-Jacques) the pearls emerge from
 //   clasp   — the claw setting that holds your pearl, ringed by the spell gauge (liquid light)
-//   guide   — the aim line, a thread of light with drifting beads (brighter with Second Sight)
+//   guide   — the aim line, a thread of light with drifting beads
 //   burst   — an expanding ring of light (inserts, spells, seals)
 //   comet   — a travelling glow (end-of-level sweep)
 //   trail   — the light a shot leaves behind it
@@ -73,24 +73,45 @@ fn vortex(i: VOut) -> vec4f {
   let size = i.a.z;
   let danger = i.b.x;
   let aa = 1.2 / F.board.z;
-  let t = F.time.x;
   let ang = atan2(p.y, p.x);
-  let rn = r / (1.15 * R);
-  // the void
-  let swirl = ang * 3.0 + 7.0 / (rn + 0.25) - t * (1.4 + 3.0 * danger);
-  let arms = pow(max(0.5 + 0.5 * sin(swirl), 0.0), 3.0) * smoothstep(1.05, 0.25, rn) * smoothstep(0.0, 0.35, rn);
-  var col = vec3f(0.006, 0.0, 0.012) + vec3f(0.55, 0.18, 1.0) * arms * (0.35 + 1.4 * danger) + vec3f(0.9, 0.3, 0.6) * arms * arms * danger;
+  let rn = max(r / R, 1e-3);
+  let dir = p / max(r, 1e-6);
+  let tng = vec2f(-dir.y, dir.x);
+  // A whirlpool going down, perfectly still: a funnel combed into a tight spiral, its walls steepening
+  // into a black throat. Lit from the top of the field, the wall below the throat (facing the lights)
+  // catches the light and the wall above falls into shade, so it reads as depth.
+  let ARMS = 2.0;
+  let WIND = 12.0;
+  // log-spiral grooves: the phase is constant along r = exp((c - ARMS * ang) / WIND)
+  let ph = ARMS * ang + WIND * log(rn);
+  // the grooves crowd toward the throat; fade them out before they alias
+  let perPx = sqrt(WIND * WIND + ARMS * ARMS) / (r * F.board.z + 1e-4);
+  let seen = 1.0 - smoothstep(1.0, 2.2, perPx);
+  let gdir = normalize(dir * WIND + tng * ARMS);
+  let ridge = sin(ph) * seen;
+  let slope = 0.3 + 0.45 / (rn + 0.1);
+  let n = normalize(vec3f(-dir * slope - gdir * cos(ph) * 0.6 * seen, 1.0));
+  let L = normalize(F.key.xyz);
+  let lit = max(dot(n, L), 0.0);
+  let deep = pow(smoothstep(0.0, 1.0, rn), 1.15);
+  // dark in the troughs, lighter on the shoulders
+  let comb = mix(0.25, 1.15, 0.5 + 0.5 * ridge);
+  var col = vec3f(0.004, 0.0, 0.008) + vec3f(0.32, 0.12, 0.55) * (0.03 + 0.24 * lit * lit) * deep * comb;
+  // the crests catch a thin line of light
+  col += vec3f(0.7, 0.5, 1.0) * pow(max(ridge, 0.0), 6.0) * (0.2 + lit) * deep * 0.16;
+  // as the strand draws near, a steady violet light rises along the grooves (it never pulses)
+  col += vec3f(0.55, 0.18, 1.0) * danger * danger * (0.5 + 0.5 * ridge) * smoothstep(0.08, 0.5, rn) * (1.0 - 0.5 * rn) * 0.35;
   var a = 1.0 - smoothstep(1.0 * R - aa, 1.0 * R + aa, r);
   // the gilt mouth
   let rim = band(r, 1.0 * R, 1.24 * R, aa);
   if (rim > 0.0) {
-    let n = ringN(r, 1.0 * R, 1.24 * R, normalize(p + 1e-6));
+    let rn2 = ringN(r, 1.0 * R, 1.24 * R, dir);
     let notch = 0.85 + 0.15 * cos(ang * 16.0);
-    col = mix(col, goldShade(n, 0.22) * notch, rim);
+    col = mix(col, goldShade(rn2, 0.22) * notch, rim);
     a = max(a, rim);
   }
-  // halo of violet light around it, swelling with danger (additive)
-  let halo = vec3f(0.6, 0.2, 1.0) * (0.04 + 0.5 * danger * (0.6 + 0.4 * sin(t * 6.0))) * exp(-max(r - 1.24 * R, 0.0) / (0.5 * R)) * (1.0 - smoothstep(size * 0.7, size, r));
+  // a still halo of violet light round it, swelling (steadily) with danger (additive)
+  let halo = vec3f(0.6, 0.2, 1.0) * (0.03 + 0.24 * danger * danger) * exp(-max(r - 1.24 * R, 0.0) / (0.5 * R)) * (1.0 - smoothstep(size * 0.7, size, r));
   return vec4f(col * a + halo * (1.0 - a), a);
 }
 
@@ -188,7 +209,6 @@ fn guide(i: VOut) -> vec4f {
   let len = length(i.b.xy - i.a.xy);
   let x = i.lp.x; let y = i.lp.y;
   let w = i.a.z;           // the quad's half-width
-  let seer = i.b.z;
   let strength = i.b.w;
   let ci = u32(i.c.x + 0.5) % 6u;
   let col = mix(PEARL_GLOW[ci], vec3f(1.0, 0.9, 0.7), 0.45);
@@ -199,7 +219,7 @@ fn guide(i: VOut) -> vec4f {
   let dx = (fract((x - F.time.x * 0.045) / P) - 0.5) * P;
   let bead = exp(-(dx * dx + y * y) / (w * w * 0.085));
   let line = (0.6 * thread + 0.8 * bead) * fade;
-  return vec4f(col * line * (0.55 + 0.45 * seer) * strength, 0.0);
+  return vec4f(col * line * 0.55 * strength, 0.0);
 }
 
 fn burst(i: VOut) -> vec4f {

@@ -18,7 +18,7 @@ struct Frame {
   fillCol: vec4f,
   spell: vec4f,    // moving spell light: board xy, height z, w intensity
   spellCol: vec4f,
-  fx: vec4f,       // seer, stasis, rewind, sealed (0..1 envelopes)
+  fx: vec4f,       // -, -, -, sealed
   gauge: vec4f,    // gauge fill 0..1, combo flash, aim angle, ready 0..1
   pins: array<vec4f, 5>,  // the pinlights along the top of the field: board xyz, w brightness
   pinK: vec4f,     // x: distance falloff of the pinlights

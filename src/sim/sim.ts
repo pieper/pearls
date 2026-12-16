@@ -10,18 +10,23 @@
 // player's turn again. Clearing fills the spell gauge; once full the source seals and the board must
 // be cleared. A pearl reaching the goal drains the strand and costs a life.
 //
+// Scoring rewards chain reactions above all: every pearl melts for 10, but each stage of a chain
+// multiplies its own pearls (×2, ×3, ×4 …), and a chain earns a bonus when it ends that grows with the
+// square of its length. Setting up a chain is worth far more than taking sets one at a time.
+// Now and then a special pearl comes to the clasp: a rainbow pearl takes the colour of the first pearl
+// it touches; a fire pearl, when its set melts, bursts and takes one more pearl from each side.
+//
 // The turn:  aim ──fire──▶ resolve (shot, inserts, clears, pull-backs) ──still──▶ advance ──still──▶ aim
 
 import { Path, PEARL_D, PEARL_R } from './path';
 import { SQUARE, buildTrack, type Field } from './tracks';
-import { LEVELS, type CharmKind, type LevelDef } from './levels';
+import { LEVELS, type LevelDef, type Special } from './levels';
 import { mulberry32, type Rng } from './rng';
 import { alive } from './motion';
 
 export const DT = 1 / 120;
 export const CLASP_R = 0.15;
 export const SHOT_SPEED = 24 * PEARL_D;
-export const SHOT_SPEED_SEER = 32 * PEARL_D;
 export const RELOAD = 0.22;
 export const RUSH_SPEED = 8 * PEARL_D;
 /** After the rush the strand glides this far while slowing to rest. */
@@ -33,18 +38,15 @@ export const RETRACT_MAX = 7 * PEARL_D;
 /** The strand wants to be whole: a detached segment drifts back in slow surges (peak speed, period). */
 export const DRIFT_SPEED = 2.6 * PEARL_D;
 export const DRIFT_PERIOD = 1.7;
-export const REWIND_SPEED = 4 * PEARL_D;
-export const REWIND_DIST = 5 * PEARL_D;
 export const DRAIN_SPEED = 9 * PEARL_D;
 export const INSERT_TIME = 0.14;
 export const INTRO_TIME = 1.4;
-/** Charm pearls fade after this many turns. */
-export const CHARM_LIFE = 8;
-/** Hush: the strand rests through this many turns that would have advanced it. */
-export const STASIS_TURNS = 3;
-/** Second Sight: the full aim guide for this many shots. */
-export const SEER_TURNS = 5;
-export const UNRAVEL_RADIUS = 2.5 * PEARL_D;
+/** Points for each pearl melted, before the chain multiplier. */
+export const PEARL_POINTS = 10;
+/** A chain of n stages earns CHAIN_BONUS × (n−1)n/2 when it ends: 50, 150, 300, 500 … */
+export const CHAIN_BONUS = 50;
+/** A fire pearl's burst reaches a neighbour this close (centre to centre). */
+export const FIRE_REACH = 1.6 * PEARL_D;
 export const EXTRA_LIFE_EVERY = 6000;
 export const MAX_LIVES = 5;
 const EPS = 1e-4;
@@ -65,8 +67,8 @@ export interface Pearl {
   /** Insertion progress 0..1 (1 = settled in the strand). */
   ins: number;
   fx: number; fy: number;
-  charm: CharmKind | null;
-  charmT: number;
+  /** A fire pearl: bursts when its set melts. */
+  fire: boolean;
   q: Quat;
   /** Display position (board units) including the alive motion; z = float height. */
   x: number; y: number; z: number;
@@ -88,10 +90,8 @@ export interface Strand {
   comboT: number;
   maxLead: number;
   drained: number;
-  /** Distance the rear segment still has to move this turn (negative: recoiling under Ebb). */
+  /** Distance the rear segment still has to move this turn. */
   advanceLeft: number;
-  /** Colours drawn back into the source by Ebb; they come out again first. */
-  backlog: number[];
 }
 
 export type Turn = 'aim' | 'resolve' | 'advance';
@@ -101,6 +101,8 @@ export interface Shot {
   x: number; y: number;
   dx: number; dy: number;
   color: number;
+  /** A rainbow pearl takes the colour of what it hits; a fire pearl keeps its colour and is armed. */
+  special: Special | null;
   speed: number;
   crossings: number;
   band: boolean[];
@@ -108,18 +110,24 @@ export interface Shot {
   dist: number;
 }
 
-export interface ClearedPearl { x: number; y: number; z: number; color: number; q: Quat; charm: CharmKind | null }
+/** burst: taken by a fire pearl's burst (not part of the set itself). */
+export interface ClearedPearl { x: number; y: number; z: number; color: number; q: Quat; fire: boolean; burst: boolean }
 
 export type SimEvent =
   | { type: 'levelStart'; level: number }
   | { type: 'rush' }
   | { type: 'shoot'; color: number; angle: number }
-  | { type: 'swap' }
   | { type: 'insert'; x: number; y: number; color: number; strand: number; id: number }
-  | { type: 'clear'; strand: number; pearls: ClearedPearl[]; combo: number; score: number; x: number; y: number; cause: 'shot' | 'combo' | 'unravel' }
+  | { type: 'clear'; strand: number; pearls: ClearedPearl[]; combo: number; score: number; x: number; y: number; cause: 'shot' | 'combo' }
   | { type: 'merge'; x: number; y: number; strength: number }
-  | { type: 'charm'; kind: CharmKind; x: number; y: number }
-  | { type: 'charmSpawn'; kind: CharmKind; x: number; y: number }
+  /** A special pearl came to the clasp's next slot. */
+  | { type: 'special'; kind: Special }
+  /** A rainbow pearl touched a pearl and took its colour. */
+  | { type: 'wild'; x: number; y: number; color: number }
+  /** A fire pearl burst as its set melted. */
+  | { type: 'burst'; x: number; y: number; strand: number }
+  /** A chain reaction of `stages` stages ended: its bonus. */
+  | { type: 'chain'; stages: number; bonus: number; x: number; y: number }
   | { type: 'gap'; count: number; x: number; y: number; score: number }
   | { type: 'miss' }
   | { type: 'seal' }
@@ -137,8 +145,6 @@ export type Phase = 'intro' | 'play' | 'drain' | 'won' | 'lost' | 'over';
 
 export interface ProbeHit { strand: number; index: number; ahead: boolean; x: number; y: number; dist: number }
 
-/** rewind: 1 while recoiling; stasis: advances still to skip; seer: shots of true sight left. */
-export interface Effects { rewind: number; stasis: number; seer: number }
 
 function qmul(a: Quat, b: Quat): Quat {
   return [
@@ -189,25 +195,28 @@ export class Sim {
   sealed = false;
   aim = Math.PI / 2;
   ammo: number[] = [0, 0];
+  /** Special pearls in the clasp [0] and the next slot [1]. */
+  ammoKind: Array<Special | null> = [null, null];
   shots: Shot[] = [];
   reload = 0;
   streak = 0;
-  effects: Effects = { rewind: 0, stasis: 0, seer: 0 };
   events: SimEvent[] = [];
   attempt = 0;
   /** End-of-level sweep: light runs along unused track. */
   sweep = 0;
   wonBonus = 0;
-  stats = { shots: 0, clears: 0, maxCombo: 0, gaps: 0, cleared: 0 };
+  stats = { shots: 0, clears: 0, maxCombo: 0, gaps: 0, cleared: 0, chains: 0 };
+  /** The longest chain this turn, and where its last stage melted (for the chain bonus). */
+  private turnChain = 0;
+  private chainAt: [number, number] = [0, 0];
   /** Debug/tests: the source emits nothing. */
   noSpawn = false;
   private nextId = 1;
   private rngChain!: Rng;
   private rngAmmo!: Rng;
-  private rngCharm!: Rng;
+  private rngSpecial!: Rng;
   private rngLook!: Rng;
-  private charmClock = 0;
-  private pendingCharms: Array<{ kind: CharmKind; x: number; y: number }> = [];
+  private specialClock = 0;
 
   /** The playing field of the current level. */
   field: Field = SQUARE;
@@ -238,11 +247,11 @@ export class Sim {
     const base = (this.seed ^ Math.imul(this.levelIdx + 1, 0x9e3779b1) ^ Math.imul(this.attempt + 1, 0x85ebca6b)) >>> 0;
     this.rngChain = mulberry32(base);
     this.rngAmmo = mulberry32(base ^ 0x1234567);
-    this.rngCharm = mulberry32(base ^ 0x7654321);
+    this.rngSpecial = mulberry32(base ^ 0x7654321);
     this.rngLook = mulberry32(base ^ 0x2468ace);
     this.strands = this.paths.map((path, idx) => ({
       idx, path, pearls: [], pushV: 0, rushLeft: this.rushCount(), energy: 0, combo: 0, comboT: 0, maxLead: 0, drained: 0,
-      advanceLeft: 0, backlog: [],
+      advanceLeft: 0,
     }));
     this.turn = 'advance';
     this.turns = 0;
@@ -256,13 +265,13 @@ export class Sim {
     this.shots = [];
     this.reload = 0;
     this.streak = 0;
-    this.effects = { rewind: 0, stasis: 0, seer: 0 };
-    this.charmClock = -Math.round(this.level.charmEvery * 0.5);
-    this.pendingCharms = [];
+    this.specialClock = -Math.round(this.level.specialEvery * 0.5);
+    this.turnChain = 0;
     this.sweep = 0;
     this.wonBonus = 0;
-    this.stats = { shots: 0, clears: 0, maxCombo: 0, gaps: 0, cleared: 0 };
+    this.stats = { shots: 0, clears: 0, maxCombo: 0, gaps: 0, cleared: 0, chains: 0 };
     this.ammo = [this.rngAmmo() * this.level.colors | 0, this.rngAmmo() * this.level.colors | 0];
+    this.ammoKind = [null, null];
     this.events.push({ type: 'levelStart', level: this.levelIdx });
   }
 
@@ -299,14 +308,16 @@ export class Sim {
   fire(): boolean {
     if (!this.canFire()) return false;
     const dx = Math.cos(this.aim), dy = Math.sin(this.aim);
-    const speed = this.effects.seer > 0 ? SHOT_SPEED_SEER : SHOT_SPEED;
     const color = this.ammo[0];
     this.shots.push({
-      id: this.nextId++, x: dx * CLASP_R * 0.5, y: dy * CLASP_R * 0.5, dx, dy, color, speed, crossings: 0,
+      id: this.nextId++, x: dx * CLASP_R * 0.5, y: dy * CLASP_R * 0.5, dx, dy, color, special: this.ammoKind[0], speed: SHOT_SPEED, crossings: 0,
       band: this.strands.map(() => false), q: randQuat(this.rngLook), dist: 0,
     });
     this.ammo[0] = this.ammo[1];
+    this.ammoKind[0] = this.ammoKind[1];
     this.ammo[1] = this.pickAmmo();
+    this.ammoKind[1] = this.pickSpecial();
+    this.turnChain = 0;
     this.reload = RELOAD;
     this.stats.shots++;
     this.turn = 'resolve';
@@ -314,12 +325,6 @@ export class Sim {
     this.onTurn();
     this.events.push({ type: 'shoot', color, angle: this.aim });
     return true;
-  }
-
-  swap() {
-    if (this.phase !== 'play' && this.phase !== 'intro') return;
-    [this.ammo[0], this.ammo[1]] = [this.ammo[1], this.ammo[0]];
-    this.events.push({ type: 'swap' });
   }
 
   // ------------------------------------------------------------------ queries
@@ -391,7 +396,6 @@ export class Sim {
         this.levelTime += dt;
         this.updateStrands(dt, false);
         this.updateShots(dt);
-        this.castCharms();
         this.rerollAmmo();
         this.checkEnd();
         this.updateTurn();
@@ -421,7 +425,6 @@ export class Sim {
   // ------------------------------------------------------------------ strands
 
   private spawnColor(st: Strand): number {
-    if (st.backlog.length) return st.backlog.pop()!;
     const rng = this.rngChain, n = this.level.colors;
     const first = st.pearls[0];
     if (!first) return (rng() * n) | 0;
@@ -436,7 +439,7 @@ export class Sim {
 
   private newPearl(color: number, s: number): Pearl {
     return {
-      id: this.nextId++, color, s, ps: s, v: 0, w: 1, ins: 1, fx: 0, fy: 0, charm: null, charmT: 0,
+      id: this.nextId++, color, s, ps: s, v: 0, w: 1, ins: 1, fx: 0, fy: 0, fire: false,
       q: randQuat(this.rngLook), x: 0, y: 0, z: 0, glow: 0, settleCheck: false, seam: false, gapBonus: 0,
     };
   }
@@ -463,8 +466,7 @@ export class Sim {
       else if (st.advanceLeft !== 0) {
         // glide toward the end of this turn's advance (or recoil), slowing smoothly to rest
         const a = Math.abs(st.advanceLeft);
-        const vmax = st.advanceLeft < 0 ? REWIND_SPEED : ADVANCE_SPEED;
-        target = Math.sign(st.advanceLeft) * Math.min(vmax, Math.sqrt(2 * ADVANCE_DECEL * a) + 0.08 * PEARL_D);
+        target = Math.sign(st.advanceLeft) * Math.min(ADVANCE_SPEED, Math.sqrt(2 * ADVANCE_DECEL * a) + 0.08 * PEARL_D);
       }
       const rate = st.rushLeft > 0 || draining ? 12 : 6;
       st.pushV += (target - st.pushV) * Math.min(1, dt * rate);
@@ -474,12 +476,6 @@ export class Sim {
         else st.pushV = 0;
       }
       st.energy += (Math.min(1, Math.abs(st.pushV) / (1.2 * PEARL_D)) - st.energy) * Math.min(1, dt * 3);
-
-      // ---- Ebb draws the rear pearls back into the source; they come out again first
-      while (ps.length && ps[0].s < -PEARL_R * 0.3 && st.pushV < 0) {
-        const p = ps.shift()!;
-        st.backlog.push(p.color);
-      }
 
       // ---- spawn from the source
       if (!draining && !this.sealed && !this.noSpawn && st.advanceLeft >= 0) {
@@ -621,7 +617,7 @@ export class Sim {
    * together. (A slow drift closing a gap between different colours may go on while the player aims.)
    */
   isStill(): boolean {
-    if (this.shots.length || this.pendingCharms.length) return false;
+    if (this.shots.length) return false;
     for (const st of this.strands) {
       if (st.rushLeft > 0 || st.advanceLeft !== 0 || st.pushV !== 0) return false;
       const ps = st.pearls;
@@ -637,11 +633,16 @@ export class Sim {
   private updateTurn() {
     if (this.phase !== 'play' || this.turn === 'aim' || !this.isStill()) return;
     if (this.turn === 'resolve') {
-      let dist = 0;
-      if (!this.turnCleared) {
-        if (this.effects.stasis > 0) this.effects.stasis--;
-        else dist = this.level.advance * PEARL_D * this.pace;
+      // a chain reaction has played out: its bonus, growing with the square of its length
+      if (this.turnChain >= 2) {
+        const n = this.turnChain;
+        const bonus = (CHAIN_BONUS * (n - 1) * n) / 2;
+        this.addScore(bonus);
+        this.stats.chains++;
+        this.events.push({ type: 'chain', stages: n, bonus, x: this.chainAt[0], y: this.chainAt[1] });
       }
+      this.turnChain = 0;
+      const dist = this.turnCleared ? 0 : this.level.advance * PEARL_D * this.pace;
       if (dist > 0 && this.pearlCount() > 0) {
         for (const st of this.strands) if (st.pearls.length) st.advanceLeft = dist;
         this.turn = 'advance';
@@ -650,39 +651,37 @@ export class Sim {
       }
     }
     this.turn = 'aim';
-    this.effects.rewind = 0;
     this.events.push({ type: 'ready' });
   }
 
-  /** A shot was fired: charms age, Second Sight counts down, now and then a new charm appears. */
+  /** A shot was fired. */
   private onTurn() {
     this.turns++;
-    if (this.effects.seer > 0) this.effects.seer--;
-    const lv = this.level;
-    for (const st of this.strands) for (const p of st.pearls) {
-      if (p.charm && --p.charmT <= 0) p.charm = null;
-    }
-    if (lv.charmEvery > 0 && lv.charms.length && ++this.charmClock >= lv.charmEvery) {
-      this.charmClock = -Math.floor(this.rngCharm() * lv.charmEvery * 0.4);
-      const cands: Pearl[] = [];
-      for (const st of this.strands) for (const p of st.pearls) {
-        const f = p.s / st.path.length;
-        if (!p.charm && p.ins >= 1 && f > 0.12 && f < 0.85 && st.path.cover(p.s) === 0) cands.push(p);
-      }
-      if (cands.length) {
-        const p = cands[(this.rngCharm() * cands.length) | 0];
-        p.charm = lv.charms[(this.rngCharm() * lv.charms.length) | 0];
-        p.charmT = CHARM_LIFE;
-        this.events.push({ type: 'charmSpawn', kind: p.charm, x: p.x, y: p.y });
-      }
-    }
   }
 
-  private removeRange(st: Strand, a: number, b: number, combo: number, cause: 'shot' | 'combo' | 'unravel') {
+  /**
+   * Melt the set ps[a..b]. A fire pearl in it bursts, taking one more pearl from each side (one more
+   * per fire pearl; a fire pearl caught in a burst bursts in turn). Pearls score PEARL_POINTS each,
+   * times the chain stage.
+   */
+  private removeRange(st: Strand, a: number, b: number, combo: number, cause: 'shot' | 'combo') {
     const ps = st.pearls;
+    const set0 = a, set1 = b;
+    const bursts: Pearl[] = [];
+    for (let fired = 0; ;) {
+      let fires = 0;
+      for (let k = a; k <= b; k++) if (ps[k].fire) fires++;
+      if (fires === fired) break;
+      for (let m = fired; m < fires; m++) {
+        if (a > 0 && ps[a].s - ps[a - 1].s <= FIRE_REACH) a--;
+        if (b + 1 < ps.length && ps[b + 1].s - ps[b].s <= FIRE_REACH) b++;
+      }
+      fired = fires;
+    }
+    for (let k = a; k <= b; k++) if (ps[k].fire) bursts.push(ps[k]);
     const removed = ps.splice(a, b - a + 1);
     const n = removed.length;
-    const base = cause === 'unravel' ? 10 * n : (10 * n + Math.max(0, n - 3) * 10) * combo;
+    const base = PEARL_POINTS * n * combo;
     const streakBonus = cause === 'shot' && this.streak >= 4 ? 20 * (this.streak - 3) : 0;
     const score = base + streakBonus;
     this.addScore(score);
@@ -694,11 +693,12 @@ export class Sim {
     let cx = 0, cy = 0;
     for (const p of removed) { cx += p.x; cy += p.y; }
     cx /= n; cy /= n;
+    if (combo >= this.turnChain) { this.turnChain = combo; this.chainAt = [cx, cy]; }
+    for (const p of bursts) this.events.push({ type: 'burst', x: p.x, y: p.y, strand: st.idx });
     this.events.push({
       type: 'clear', strand: st.idx, combo, score, x: cx, y: cy, cause,
-      pearls: removed.map((p) => ({ x: p.x, y: p.y, z: p.z, color: p.color, q: p.q, charm: p.charm })),
+      pearls: removed.map((p, i) => ({ x: p.x, y: p.y, z: p.z, color: p.color, q: p.q, fire: p.fire, burst: a + i < set0 || a + i > set1 })),
     });
-    for (const p of removed) if (p.charm) this.pendingCharms.push({ kind: p.charm, x: p.x, y: p.y });
     // The part ahead of the gap stops where it is (it may then be pulled back).
     for (let k = a; k < ps.length; k++) ps[k].v = 0;
     if (!this.sealed && this.gauge >= this.level.quota) {
@@ -760,7 +760,10 @@ export class Sim {
     const st = this.strands[si];
     const ps = st.pearls;
     const hitP = ps[index];
-    const p = this.newPearl(sh.color, 0);
+    // a rainbow pearl takes the colour of the pearl it touched
+    const color = sh.special === 'wild' ? hitP.color : sh.color;
+    const p = this.newPearl(color, 0);
+    p.fire = sh.special === 'fire';
     p.q = sh.q;
     p.w = 0;
     p.ins = 0;
@@ -773,38 +776,8 @@ export class Sim {
     else { p.s = hitP.s - PEARL_R * hitP.w; ps.splice(index, 0, p); }
     p.ps = p.s;
     p.glow = 0.6;  // (the renderer runs a ripple of light out along the strand from here)
-    this.events.push({ type: 'insert', x: sh.x, y: sh.y, color: sh.color, strand: si, id: p.id });
-  }
-
-  // ------------------------------------------------------------------ charms
-
-  /** Cast charms released by clears (deferred so clears never nest). */
-  private castCharms() {
-    while (this.pendingCharms.length) {
-      const c = this.pendingCharms.shift()!;
-      this.events.push({ type: 'charm', kind: c.kind, x: c.x, y: c.y });
-      if (c.kind === 'rewind') {
-        this.effects.rewind = 1;
-        for (const st of this.strands) if (st.pearls.length) st.advanceLeft = -REWIND_DIST;
-      } else if (c.kind === 'stasis') this.effects.stasis = STASIS_TURNS;
-      else if (c.kind === 'seer') this.effects.seer = SEER_TURNS;
-      else if (c.kind === 'unravel') this.unravel(c.x, c.y);
-    }
-  }
-
-  private unravel(x: number, y: number) {
-    const r2 = UNRAVEL_RADIUS * UNRAVEL_RADIUS;
-    for (const st of this.strands) {
-      // remove from the front so indices stay valid; group contiguous runs into one clear each
-      for (let k = st.pearls.length - 1; k >= 0; k--) {
-        const p = st.pearls[k];
-        if ((p.x - x) ** 2 + (p.y - y) ** 2 > r2) continue;
-        let a = k;
-        while (a - 1 >= 0 && (st.pearls[a - 1].x - x) ** 2 + (st.pearls[a - 1].y - y) ** 2 <= r2) a--;
-        this.removeRange(st, a, k, 1, 'unravel');
-        k = a;
-      }
-    }
+    if (sh.special === 'wild') this.events.push({ type: 'wild', x: sh.x, y: sh.y, color });
+    this.events.push({ type: 'insert', x: sh.x, y: sh.y, color, strand: si, id: p.id });
   }
 
   // ------------------------------------------------------------------ ammo, end of level
@@ -815,10 +788,21 @@ export class Sim {
     return on[(this.rngAmmo() * on.length) | 0];
   }
 
+  /** Now and then the pearl coming to the next slot is a special one. */
+  private pickSpecial(): Special | null {
+    const lv = this.level;
+    if (!lv.specialEvery || !lv.specials.length || ++this.specialClock < lv.specialEvery) return null;
+    this.specialClock = -Math.floor(this.rngSpecial() * lv.specialEvery * 0.4);
+    const kind = lv.specials[(this.rngSpecial() * lv.specials.length) | 0];
+    this.events.push({ type: 'special', kind });
+    return kind;
+  }
+
   private rerollAmmo() {
     const on = this.colorsOnBoard();
     if (on.size === 0) return;
-    for (let i = 0; i < 2; i++) if (!on.has(this.ammo[i])) this.ammo[i] = this.pickAmmo();
+    // (a rainbow pearl has no colour of its own to lose)
+    for (let i = 0; i < 2; i++) if (this.ammoKind[i] !== 'wild' && !on.has(this.ammo[i])) this.ammo[i] = this.pickAmmo();
   }
 
   private checkEnd() {
@@ -885,13 +869,14 @@ export class Sim {
   }
 
   /** Insert a pearl of `color` beside pearl `index` as if a shot had struck it. */
-  insertColor(strand: number, index: number, ahead: boolean, color: number, crossings = 0) {
+  insertColor(strand: number, index: number, ahead: boolean, color: number, crossings = 0, special: Special | null = null) {
     const p = this.strands[strand].pearls[index];
     this.insert({
-      id: this.nextId++, x: p.x, y: p.y, dx: 0, dy: 0, color, speed: 0, crossings, band: [], q: [0, 0, 0, 1], dist: 0,
+      id: this.nextId++, x: p.x, y: p.y, dx: 0, dy: 0, color, special, speed: 0, crossings, band: [], q: [0, 0, 0, 1], dist: 0,
     }, strand, index, ahead);
     this.turn = 'resolve';
     this.turnCleared = false;
+    this.turnChain = 0;
   }
 
   // ------------------------------------------------------------------ snapshot (debug / tests)
@@ -899,8 +884,8 @@ export class Sim {
   snapshot() {
     return {
       level: this.levelIdx, name: this.level.name, phase: this.phase, turn: this.turn, turns: this.turns, t: +this.t.toFixed(3), score: this.score, lives: this.lives,
-      gauge: +this.gauge.toFixed(1), quota: this.level.quota, sealed: this.sealed, ammo: [...this.ammo], aim: +this.aim.toFixed(3),
-      shots: this.shots.length, effects: { ...this.effects }, danger: +this.danger().toFixed(3), streak: this.streak,
+      gauge: +this.gauge.toFixed(1), quota: this.level.quota, sealed: this.sealed, ammo: [...this.ammo], ammoKind: [...this.ammoKind], aim: +this.aim.toFixed(3),
+      shots: this.shots.length, danger: +this.danger().toFixed(3), streak: this.streak,
       strands: this.strands.map((s) => ({
         pearls: s.pearls.length, pushV: +(s.pushV / PEARL_D).toFixed(2), rushLeft: s.rushLeft, advanceLeft: +(s.advanceLeft / PEARL_D).toFixed(2),
         lead: s.pearls.length ? +(s.pearls[s.pearls.length - 1].s / s.path.length).toFixed(3) : 0,

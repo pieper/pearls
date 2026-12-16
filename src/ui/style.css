@@ -93,9 +93,9 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #1a0508; col
 #hud .final b { font-size: 22px; color: #fff; font-variant-numeric: lining-nums; }
 
 /* touch layout: the plaques share one strip, larger text, and the aim dial */
-#hud.compact .plaque .lvl { font-size: clamp(10.5px, 0.6vmin + 7px, 13px); letter-spacing: 0.24em; }
-#hud.compact .plaque .name { font-size: clamp(17px, 1.6vmin + 10px, 25px); line-height: 1.1; margin-top: 1px; letter-spacing: 0.04em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#hud.compact .plaque .score { font-size: clamp(22px, 2vmin + 15px, 34px); line-height: 1.1; }
+#hud.compact .plaque .lvl { font-size: clamp(10.5px, 0.9vmin + 5px, 15px); letter-spacing: 0.24em; }
+#hud.compact .plaque .name { font-size: clamp(17px, 2.2vmin + 6px, 30px); line-height: 1.1; margin-top: 1px; letter-spacing: 0.04em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#hud.compact .plaque .score { font-size: clamp(22px, 2.6vmin + 12px, 40px); line-height: 1.1; }
 #hud.compact .plaque .lives i { width: clamp(10px, 1.2vmin + 6px, 15px); height: clamp(10px, 1.2vmin + 6px, 15px); }
 #hud.compact .plaque .lives { margin-top: 3px; }
 #hud.compact.portrait .plaque .bonus { bottom: auto; top: 100%; transform: translate(-50%, 4px); }
@@ -215,7 +215,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #1a0508; col
 #hud.compact .plaque .row2 { flex-direction: row; gap: 8px; }
 #hud.compact .plaque .row2 .lives { order: -1; margin-top: 0; }
 #hud.compact .plaque .bar { height: 2px; margin: 3px auto 2px; }
-#hud.compact .plaque .bt, #hud.compact .plaque .lbest span { font-size: 10.5px; letter-spacing: 0.06em; }
+#hud.compact .plaque .bt, #hud.compact .plaque .lbest span { font-size: clamp(10.5px, 0.6vmin + 7px, 14px); letter-spacing: 0.06em; }
 #hud.compact .plaque .lbest .bar { display: none; }
 #hud.compact.portrait .plaque .lives i { width: 8px; height: 8px; }
 /* phone, portrait: the level's best rides on the "Level" line, so the plaque stays two lines tall */

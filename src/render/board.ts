@@ -219,7 +219,42 @@ fn flourish(p: vec2f, cart: vec4f, horiz: bool) -> f32 {
   let e = 1.25 / F.board.z;     // ~1 px in board units
   let aa = 1.0 / F.board.z;
   var o: Out;
-  let sdBoard = sdRoundBox(b, B.misc.zw, 0.09);
+  var sdBoard = sdRoundBox(b, B.misc.zw, 0.09);
+  // touch: no frame. The velvet runs to the screen's edges, with the plaque set into it (cartA) and a
+  // gilt line along the aim dial's edge (cartB: the dial's rect)
+  var plaqueShade = 1.0;
+  if (B.misc.y > 0.5) {
+    sdBoard = -1.0;
+    let c = B.cartA;
+    if (c.z > 0.0) {
+      let rr = min(c.z, c.w) * 0.85;
+      let dp = sdRoundBox(b - c.xy, c.zw, rr);
+      let rimW = 0.0085;
+      if (dp < rimW) {
+        let ex = vec2f(e, 0.0); let ey = vec2f(0.0, e);
+        let g = normalize(vec2f(sdRoundBox(b + ex - c.xy, c.zw, rr) - sdRoundBox(b - ex - c.xy, c.zw, rr),
+                                sdRoundBox(b + ey - c.xy, c.zw, rr) - sdRoundBox(b - ey - c.xy, c.zw, rr)) + vec2f(1e-6));
+        if (dp > -rimW) {
+          // a rounded gilt rim
+          let t = dp / rimW;
+          o.albedo = vec4f(vec3f(1.0, 0.74, 0.34) * (0.9 + 0.1 * vnoise(px * 0.3)), 0.0);
+          o.normal = vec4f(normalize(vec3f(g * t * 1.1, sqrt(max(0.05, 1.0 - t * t)))), 2.0 / 4.0);
+          o.mat = vec4f(0.22, 0.0, 0.0, 0.85 + 0.15 * (1.0 - abs(t)));
+          return o;
+        }
+        // a thin band of mother-of-pearl, then ebony (the strip is slim: the text needs the room)
+        var alb = vec3f(0.012, 0.008, 0.007) * (0.8 + 0.4 * vnoise(b * vec2f(40.0, 300.0)));
+        var kind = 4.0; var rough = 0.3;
+        if (dp > -rimW - 0.006) { alb = vec3f(0.28, 0.27, 0.3) * (0.6 + 0.6 * fbm(b * 90.0)); kind = 3.0; rough = 0.18; }
+        o.albedo = vec4f(alb, 1.0);
+        o.normal = vec4f(0.0, 0.0, 1.0, kind / 4.0);
+        o.mat = vec4f(rough, 0.0, 0.0, 1.0);
+        return o;
+      }
+      // the plaque's soft shadow on the velvet
+      plaqueShade = 0.45 + 0.55 * smoothstep(0.0, 0.05, dp - rimW);
+    }
+  }
 
   if (sdBoard < 0.0) {
     // ----------------------------------------------------------------- velvet
@@ -286,6 +321,21 @@ fn flourish(p: vec2f, cart: vec4f, horiz: bool) -> f32 {
       cav *= 0.55 + 0.45 * smoothstep(bR, bR * 1.9, br);   // the fabric folds into the button
     }
     let cover = 1.0 - smoothstep(1.15 * R, 1.35 * R, dh);
+    cav *= plaqueShade;
+    // touch: a gilt line where the aim dial begins, with a shadow on the board's side
+    if (B.misc.y > 0.5 && B.cartB.z > 0.0) {
+      let c = B.cartB;
+      let dd = select(c.x - c.z - b.x, b.y - (c.y + c.w), B.misc.x > 0.5);   // from the dial's edge, > 0 on the board
+      cav *= 0.6 + 0.4 * smoothstep(0.0, 0.035, dd);
+      let w = 0.0026;
+      let gl = 1.0 - smoothstep(w - aa, w + aa, abs(dd));
+      if (gl > 0.0) {
+        let gn = select(vec2f(-1.0, 0.0), vec2f(0.0, 1.0), B.misc.x > 0.5);
+        n = normalize(mix(n, vec3f(gn * clamp(dd / w, -1.0, 1.0) * 0.8, 1.0), gl));
+        alb = mix(alb, vec3f(1.0, 0.73, 0.33), gl);
+        kind = select(kind, 2.0, gl > 0.5); rough = mix(rough, 0.28, gl); sheen *= 1.0 - gl;
+      }
+    }
     o.albedo = vec4f(alb, coat);
     o.normal = vec4f(n, kind / 4.0);
     o.mat = vec4f(rough, sheen, cover, cav);
@@ -487,6 +537,7 @@ export class Board {
   private lightPipe: GPURenderPipeline;
   private sdfTex: GPUTexture | null = null;
   private sdfRes: number;
+  private sdfRes0: number;
   private bakeU: GPUBuffer;
   glowU: GPUBuffer;
   private sampler: GPUSampler;
@@ -497,7 +548,7 @@ export class Board {
 
   constructor(device: GPUDevice, private frameBGL: GPUBindGroupLayout, hdrFormat: GPUTextureFormat, depthFormat: GPUTextureFormat, mobile: boolean) {
     this.device = device;
-    this.sdfRes = mobile ? 512 : 768;
+    this.sdfRes = this.sdfRes0 = mobile ? 512 : 768;
     this.sdfPipe = device.createComputePipeline({
       label: 'track-sdf', layout: 'auto',
       compute: { module: device.createShaderModule({ label: 'sdf', code: SDF_WGSL }), entryPoint: 'main' },
@@ -546,9 +597,14 @@ export class Board {
   private field: Field = SQUARE;
   private sdfExt = SDF_EXTENT;
 
-  setTrack(paths: Path[], field: Field = SQUARE) {
+  setTrack(paths: Path[], field: Field = SQUARE, edgeToEdge = false) {
     this.field = field;
-    this.sdfExt = Math.max(field.hx, field.hy) + 0.1;
+    // edge to edge (touch), the velvet runs past the field to the screen's edges: the distance field
+    // reaches far enough that past it nothing is near the track, at the same density as on the square
+    const base = Math.max(field.hx, field.hy) + 0.1;
+    this.sdfExt = edgeToEdge ? base + 0.3 : base;
+    const res = Math.min(1024, Math.ceil((this.sdfRes0 * this.sdfExt) / base / 8) * 8);
+    if (res !== this.sdfRes) { this.sdfRes = res; }
     const d = this.device;
     const segs: number[] = [];
     paths.forEach((p, si) => {
@@ -622,13 +678,18 @@ export class Board {
     // touch: one long ebony plaque in the plaque strip (no flourishes), nothing on the dial
     const plaque = (r: { x: number; y: number; w: number; h: number }) => {
       const cx = (r.x + r.w / 2 - L.cx) / L.k, cy = (L.cy - (r.y + r.h / 2)) / L.k;
-      return L.portrait ? [cx, cy, (r.w / L.k) * 0.48, (r.h / L.k) * 0.42] : [cx, cy, (r.w / L.k) * 0.45, Math.min(r.h * 0.32, r.w * 1.6) / L.k];
+      return L.portrait ? [cx, cy, (r.w / L.k) * 0.485, (r.h / L.k) * 0.46] : [cx, cy, (r.w / L.k) * 0.45, Math.min(r.h * 0.3, r.w * 1.6) / L.k];
     };
     const u = new Float32Array(20);
     u.set([this.sdfExt, PEARL_R, 0, 0], 0);
     u.set(this.lens, 4);
+    // touch: the aim dial's rect (centre, half extents), for the gilt line along its edge
+    const dialRect = (r: { x: number; y: number; w: number; h: number } | null) => {
+      if (!r || r.w < 1 || r.h < 1) return [0, 0, 0, 0];
+      return [(r.x + r.w / 2 - L.cx) / L.k, (L.cy - (r.y + r.h / 2)) / L.k, r.w / 2 / L.k, r.h / 2 / L.k];
+    };
     u.set(L.compact ? plaque(L.hud[0]) : cart(L.hud[0]), 8);
-    u.set(L.compact ? [0, 0, 0, 0] : cart(L.hud[1]), 12);
+    u.set(L.compact ? dialRect(L.dial) : cart(L.hud[1]), 12);
     u.set([L.portrait ? 1 : 0, L.compact ? 1 : 0, this.field.hx, this.field.hy], 16);
     d.queue.writeBuffer(this.bakeU, 0, u);
     const bg = d.createBindGroup({

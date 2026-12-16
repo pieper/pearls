@@ -8,7 +8,7 @@ import type { Sim } from '../sim/sim';
 import type { Special } from '../sim/levels';
 import { Board } from './board';
 import { Fixtures, FX } from './fixtures';
-import { NEXT_AT, NEXT_R, computeLayout, type Insets, type Layout } from './layout';
+import { NEXT_AT, NEXT_R, computeLayout, type Box, type Insets, type Layout } from './layout';
 import type { Field } from '../sim/tracks';
 import { MagicFx } from './magic';
 import { Melt } from './melt';
@@ -87,8 +87,8 @@ export class Renderer {
     this.post = new Post(d, HDR, gpu.format, mobile ? 5 : 6);
   }
 
-  updateLayout(safe: Insets, compact = false, field?: Field) {
-    const L = computeLayout(this.gpu.width, this.gpu.height, this.gpu.dpr, safe, compact, field);
+  updateLayout(safe: Insets, compact = false, field?: Field, box?: Box) {
+    const L = computeLayout(this.gpu.width, this.gpu.height, this.gpu.dpr, safe, compact, field, box);
     const key = `${L.W}x${L.H}@${L.cx},${L.cy},${L.k.toFixed(3)},${compact},${L.field.hx}`;
     if (key !== this.layoutKey) { this.layoutKey = key; this.board.dirty = true; }
     this.layout = L;
@@ -245,7 +245,7 @@ export class Renderer {
     this.ensureTargets();
     if (sim.paths !== this.trackPaths) {
       this.trackPaths = sim.paths;
-      this.board.setTrack(sim.paths, sim.field);
+      this.board.setTrack(sim.paths, sim.field, this.layout?.compact);
       this.magic.setTrack(sim.paths);
       this.melt.clear();
       this.spells.setField(sim.field);
@@ -287,6 +287,7 @@ export class Renderer {
     this.post.run(enc, this.hdr!.createView(), this.gpu.width, this.gpu.height, swap, {
       bloom: 0.6 * (0.5 + 0.5 * FX_LEVEL), exposure: 1.0, danger: Math.max(0, (sim.danger() - 0.7) / 0.3), time: v.t,
       waves: this.spells.waves(v.t, this.layout),
+      p3: this.gpu.p3, vivid: this.layout.compact,
     });
     d.queue.submit([enc.finish()]);
     capture?.();

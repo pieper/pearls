@@ -15,7 +15,8 @@ more to melt them away. Chain reactions call up spells of light that grow, swirl
 **Play:** https://pieper.github.io/pearls/
 
 - **iPhone / iPad:** open the link in Safari, then Share → *Add to Home Screen*. It runs full screen,
-  with the board shaped to the screen and an aim dial below it (slide to aim, lift to shoot). The small
+  edge to edge: no frame, each track sized to fill the screen (foldables and iPads included), richer
+  colour on wide-gamut screens, and an aim dial beside the track (slide to aim, lift to shoot). The small
   pearl beside the clasp shows what comes next; there is no swapping. Dragging on the board works
   too: the pearl flies away from your finger, so your finger never hides the target. Requires iOS / iPadOS 26 or later (WebGPU).
 - **Updates and offline:** whenever the network answers, a launch or reload gets the latest version;

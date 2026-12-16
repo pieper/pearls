@@ -8,6 +8,8 @@ export interface Gpu {
   context: GPUCanvasContext;
   canvas: HTMLCanvasElement;
   format: GPUTextureFormat;
+  /** The canvas is Display P3 (else sRGB). */
+  p3: boolean;
   hasTimestamps: boolean;
   tier: QualityTier;
   adapterInfo: Record<string, string>;
@@ -17,12 +19,21 @@ export interface Gpu {
   dpr: number;
 }
 
+/** Touch screens get the compact layout: a field shaped to the screen, larger text, an aim dial, and
+ *  vivid colour. ?layout=touch or ?layout=desk overrides the guess. */
+export function isCompact(): boolean {
+  const q = new URLSearchParams(location.search).get('layout');
+  if (q === 'touch') return true;
+  if (q === 'desk') return false;
+  return matchMedia('(pointer: coarse)').matches && !matchMedia('(pointer: fine)').matches;
+}
+
 export function isMobileUA(): boolean {
   return /iPhone|iPad|iPod|Android/.test(navigator.userAgent) ||
     (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent)); // iPadOS
 }
 
-export async function initGpu(canvas: HTMLCanvasElement): Promise<Gpu> {
+export async function initGpu(canvas: HTMLCanvasElement, opts: { wide?: boolean } = {}): Promise<Gpu> {
   if (!('gpu' in navigator) || !navigator.gpu) {
     throw new Error('WebGPU is not available in this browser (needs Safari 26 or later on iPhone, iPad and Mac, or Chrome or Edge 113 or later).');
   }
@@ -50,12 +61,21 @@ export async function initGpu(canvas: HTMLCanvasElement): Promise<Gpu> {
   const context = canvas.getContext('webgpu');
   if (!context) throw new Error('Could not get a webgpu canvas context.');
   const format = navigator.gpu.getPreferredCanvasFormat();
-  context.configure({
+  const base: GPUCanvasConfiguration = {
     device,
     format,
     alphaMode: 'opaque',
     usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
-  });
+  };
+  // a wide-gamut screen (wanted on touch screens) gets a Display P3 canvas, for the jewels' colours
+  let p3 = false;
+  if (opts.wide && matchMedia('(color-gamut: p3)').matches) {
+    try {
+      context.configure({ ...base, colorSpace: 'display-p3' });
+      p3 = (context as any).getConfiguration?.()?.colorSpace !== 'srgb';
+    } catch { p3 = false; }
+  }
+  if (!p3) context.configure(base);
 
   const info: any = (adapter as any).info ?? {};
   const adapterInfo: Record<string, string> = {
@@ -67,7 +87,7 @@ export async function initGpu(canvas: HTMLCanvasElement): Promise<Gpu> {
   const forced = new URLSearchParams(location.search).get('quality') as QualityTier | null;
   const tier: QualityTier = forced ?? (mobile ? 'medium' : 'high');
 
-  const gpu: Gpu = { adapter, device, context, canvas, format, hasTimestamps, tier, adapterInfo, width: 1, height: 1, dpr: 1 };
+  const gpu: Gpu = { adapter, device, context, canvas, format, p3, hasTimestamps, tier, adapterInfo, width: 1, height: 1, dpr: 1 };
   resizeGpu(gpu);
   return gpu;
 }

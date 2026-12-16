@@ -71,9 +71,14 @@ export class Input {
 
   /** On the board (or its frame), clear of the dial strip: sliding there from the dial cancels. */
   private overBoard(e: PointerEvent): boolean {
-    const L = this.getLayout();
-    const [x, y] = this.board(e);
-    return Math.abs(x) < L.field.hx && Math.abs(y) < L.field.hy;
+    const L = this.getLayout(), D = L.dial;
+    if (!D) {
+      const [x, y] = this.board(e);
+      return Math.abs(x) < L.field.hx && Math.abs(y) < L.field.hy;
+    }
+    // the board ends where the dial begins: a little way past its edge (a molding's width) still counts as the dial
+    const [px, py] = this.px(e), tol = 0.06 * L.k;
+    return L.portrait ? py < D.y - tol : px < D.x - tol;
   }
 
   /** Aim away from the pointer: it stands behind the clasp, the pearl flies the other way. Over the

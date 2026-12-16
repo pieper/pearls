@@ -1,6 +1,6 @@
 // The game shell: fixed-step simulation, rendering, input, HUD, events → effects, saved progress.
 
-import { resizeGpu, type Gpu } from './gpu/device';
+import { isCompact, resizeGpu, type Gpu } from './gpu/device';
 import { Input } from './input';
 import { Renderer, type View } from './render/renderer';
 import { LEVELS, SPECIAL_INFO, type Special } from './sim/levels';
@@ -15,7 +15,7 @@ import { Hud, roman, type Settings } from './ui/hud';
 import type { CaptureResult, DebugHooks } from './debug/api';
 import { choose } from './sim/bot';
 import { mulberry32 } from './sim/rng';
-import { touchField } from './render/layout';
+import { contentBox, touchField, type Box } from './render/layout';
 import { SQUARE, type Field } from './sim/tracks';
 import { GRADE_NAMES, Records, fmt, type RecordEvent } from './records';
 import { JEWELS } from './ui/gems';
@@ -29,15 +29,6 @@ const store = {
   get<T>(k: string, d: T): T { try { const v = localStorage.getItem(k); return v ? { ...d, ...JSON.parse(v) } : d; } catch { return d; } },
   set(k: string, v: unknown) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
-
-/** Touch screens get the compact layout: a field shaped to the screen, larger text, an aim dial.
- *  ?layout=touch or ?layout=desk overrides the guess. */
-function isCompact(): boolean {
-  const q = new URLSearchParams(location.search).get('layout');
-  if (q === 'touch') return true;
-  if (q === 'desk') return false;
-  return matchMedia('(pointer: coarse)').matches && !matchMedia('(pointer: fine)').matches;
-}
 
 const sameField = (a: Field, b: Field) => a.hx === b.hx && a.hy === b.hy;
 
@@ -99,7 +90,7 @@ export class Game {
     this.records = new Records(recordsKV, this.progress.best);
     this.chimes.enabled = this.settings.sound;
     resizeGpu(gpu);
-    this.sim = new Sim({ seed, field: this.compact ? touchField(gpu.width, gpu.height, gpu.dpr, this.insets) : undefined });
+    this.sim = new Sim({ seed, chooseField: (lv) => this.fieldFor(lv) });
     this.renderer = new Renderer(gpu);
     this.hud = new Hud(hudRoot, {
       start: (lv) => this.begin(lv),
@@ -167,19 +158,23 @@ export class Game {
   private layout() {
     resizeGpu(this.gpu);
     const sim = this.sim;
-    if (this.compact) {
-      // the field follows the screen's shape; a new one waits for the next level, unless this one has not begun
-      const want = touchField(this.gpu.width, this.gpu.height, this.gpu.dpr, this.insets);
-      if (!sameField(want, sim.nextField ?? sim.field)) {
-        sim.nextField = sameField(want, sim.field) ? null : want;
-        if (sim.nextField && sim.turns === 0 && sim.shots.length === 0 && sim.levelScore === 0 && sim.phase !== 'won' && sim.phase !== 'lost') {
-          sim.startLevel(sim.levelIdx);
-        }
-      }
-    } else if (sim.field !== SQUARE) sim.nextField = SQUARE;
-    const L = this.renderer.updateLayout(this.insets, this.compact, sim.field);
+    // the field suits the screen's shape (each level its own, chosen as it starts); after a turn of the
+    // screen the new one waits for the next level, unless this one has not begun
+    if (!sameField(this.fieldFor(sim.levelIdx), sim.field) && sim.turns === 0 && sim.shots.length === 0 &&
+        sim.levelScore === 0 && sim.phase !== 'won' && sim.phase !== 'lost') {
+      sim.startLevel(sim.levelIdx);
+    }
+    if (sim.paths !== this.boxOf) { this.boxOf = sim.paths; this.box = contentBox(sim.paths); }
+    const L = this.renderer.updateLayout(this.insets, this.compact, sim.field, this.compact ? this.box : undefined);
     this.hud.place(L);
   }
+
+  /** The field a level is played on: the square on a desk, the shape that suits the screen on touch. */
+  private fieldFor(level: number): Field {
+    return this.compact ? touchField(this.gpu.width, this.gpu.height, this.gpu.dpr, this.insets, level) : SQUARE;
+  }
+  private boxOf: unknown = null;
+  private box: Box | undefined;
 
   start() {
     this.hud.showTitle(this.progress.best);

@@ -5,7 +5,7 @@ import { MAX_WAVES, WAVE_FLOATS } from './spell';
 
 const POST_WGSL = /* wgsl */ `
 struct PostU { texel: vec4f, params: vec4f, grade: vec4f, tint: vec4f };
-// texel: 1/w,1/h of SOURCE; params: x threshold, y knee, z bloom strength, w time
+// texel: 1/w,1/h of SOURCE, z the canvas is Display P3, w vivid (touch screens); params: x threshold, y knee, z bloom strength, w time
 // grade: x exposure, y vignette, z grain, w saturation; tint: danger colour rgb, w amount
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
@@ -91,6 +91,11 @@ fn hash(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(12.9898, 78.233))) * 43
   // danger: a violet bruise creeping in from the corners, pulsing
   hdr = mix(hdr, hdr * 0.6 + U.tint.rgb * 0.08, clamp(U.tint.w * smoothstep(0.08, 0.5, vig) * 1.4, 0.0, 1.0));
   var c = aces(hdr * U.grade.x);
+  // a Display P3 canvas: the same colours in its coordinates, so the saturation below can carry the
+  // jewels on past sRGB into the screen's wider gamut
+  if (U.texel.z > 0.5) {
+    c = mat3x3f(vec3f(0.8225, 0.0332, 0.0171), vec3f(0.1774, 0.9669, 0.0724), vec3f(0.0, 0.0, 0.9108)) * c;
+  }
   let l = lum(c);
   c = mix(vec3f(l), c, U.grade.w);
   // warm candle-lit grade: honey highlights, plum shadows
@@ -103,9 +108,19 @@ fn hash(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(12.9898, 78.233))) * 43
 }
 `;
 
-export interface PostParams { bloom: number; exposure: number; danger: number; time: number; waves?: Float32Array }
+export interface PostParams {
+  bloom: number; exposure: number; danger: number; time: number; waves?: Float32Array;
+  /** The canvas is Display P3 (colours are converted to it). */
+  p3?: boolean;
+  /** Touch screens: richer colour, a lighter vignette and finer grain (phone screens, often matte and
+   *  seen in a lit room, wash a dark board out). */
+  vivid?: boolean;
+}
 
 interface RT { tex: GPUTexture; view: GPUTextureView }
+
+/** The touch screens' grade (the desk keeps exposure 1, vignette 0.42, grain 0.03, saturation 1.04). */
+export const VIVID = { exposure: 1.14, vignette: 0.18, grain: 0.014, saturation: 1.24 };
 
 export class Post {
   private bgl: GPUBindGroupLayout;
@@ -176,9 +191,9 @@ export class Post {
     const pass = (pipe: GPURenderPipeline, src: GPUTextureView, sw: number, sh: number, dst: GPUTextureView, load: boolean, bloomView?: GPUTextureView, cb?: (p: GPURenderPassEncoder) => void) => {
       const ubo = this.ubos[k++];
       d.queue.writeBuffer(ubo, 0, new Float32Array([
-        1 / sw, 1 / sh, 0, 0,
+        1 / sw, 1 / sh, P.p3 ? 1 : 0, P.vivid ? 1 : 0,
         1.0, 0.65, P.bloom, P.time % 100,
-        P.exposure, 0.42, 0.03, 1.04,
+        P.exposure * (P.vivid ? VIVID.exposure : 1), P.vivid ? VIVID.vignette : 0.42, P.vivid ? VIVID.grain : 0.03, P.vivid ? VIVID.saturation : 1.04,
         0.55, 0.12, 1.0, P.danger,
       ]));
       const bg = d.createBindGroup({

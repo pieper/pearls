@@ -178,7 +178,11 @@ const smooth = (e0: number, e1: number, x: number) => { const t = Math.min(1, Ma
  *  fields harder to aim across (and so does a finger). */
 export const TOUCH_EASE = 0.88;
 
-export interface SimOptions { seed: number; level?: number; lives?: number; field?: Field }
+export interface SimOptions {
+  seed: number; level?: number; lives?: number; field?: Field;
+  /** Picks each level's field as it starts (a touch screen's shape suits each track differently). */
+  chooseField?: (level: number) => Field;
+}
 
 export class Sim {
   seed: number;
@@ -229,6 +233,8 @@ export class Sim {
   field: Field = SQUARE;
   /** A new field to play on, taken up at the next level start. */
   nextField: Field | null = null;
+  /** If set, chooses the field of each level as it starts (it overrides nextField). */
+  chooseField: ((level: number) => Field) | null = null;
   /** Track length on this field over its length on the square: the rush and advance scale by it. */
   pace = 1;
 
@@ -236,6 +242,7 @@ export class Sim {
     this.seed = opts.seed >>> 0;
     if (opts.lives) this.lives = opts.lives;
     if (opts.field) this.field = opts.field;
+    if (opts.chooseField) this.chooseField = opts.chooseField;
     this.startLevel(opts.level ?? 0);
   }
 
@@ -246,7 +253,9 @@ export class Sim {
   startLevel(idx: number) {
     this.levelIdx = Math.max(0, Math.min(LEVELS.length - 1, idx));
     this.level = LEVELS[this.levelIdx];
-    if (this.nextField) { this.field = this.nextField; this.nextField = null; }
+    const chosen = this.chooseField?.(this.levelIdx);
+    if (chosen) { this.field = chosen; this.nextField = null; }
+    else if (this.nextField) { this.field = this.nextField; this.nextField = null; }
     this.paths = buildTrack(this.level.track, this.level.rot ?? 0, this.level.mirror ?? false, this.field);
     // the same difficulty on any field: the opening rush and each turn's advance are the same share of the track
     const total = (ps: Path[]) => ps.reduce((a, p) => a + p.length, 0);
@@ -777,7 +786,7 @@ export class Sim {
           if (inBand && !sh.band[st.idx] && near.s > ps[0].s && near.s < ps[ps.length - 1].s) sh.crossings++;
           sh.band[st.idx] = inBand;
         }
-        if (Math.abs(sh.x) > 1.2 || Math.abs(sh.y) > 1.2) {
+        if (Math.abs(sh.x) > Math.max(1.2, this.field.hx + 0.2) || Math.abs(sh.y) > Math.max(1.2, this.field.hy + 0.2)) {
           alive = false;
           this.streak = 0;
           this.events.push({ type: 'miss' });

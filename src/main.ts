@@ -1,5 +1,5 @@
 // Pearls bootstrap: WebGPU, the game, the service worker and (with ?debug=1) the debug surface.
-import { initGpu } from './gpu/device';
+import { initGpu, isCompact } from './gpu/device';
 import { installDebug } from './debug/api';
 import { Game } from './game';
 
@@ -16,7 +16,7 @@ async function boot() {
   const canvas = document.getElementById('gpu') as HTMLCanvasElement;
   let gpu;
   try {
-    gpu = await initGpu(canvas);
+    gpu = await initGpu(canvas, { wide: isCompact() });
   } catch (e) {
     fatal(String((e as Error).message || e));
     throw e;
